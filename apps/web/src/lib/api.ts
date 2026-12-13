@@ -998,6 +998,8 @@ export type TrainedModelResult = {
   model_name: string;
   display_name: string;
   is_baseline: boolean;
+  cv_mean?: number | null;
+  cv_std?: number | null;
   metrics: {
     accuracy?: number | null;
     precision_macro?: number | null;
@@ -1046,6 +1048,8 @@ export type ExperimentMetricsPayload = {
   task_type: TaskType;
   target_column: string;
   primary_metric: string;
+  cv_folds?: number | null;
+  cv_metric?: string | null;
   best_model_name: string;
   best_model_display_name: string;
   baseline_model_name: string;
@@ -1086,6 +1090,7 @@ export type ExperimentRecord = {
     test_size: number;
     random_seed: number;
     stratify: boolean;
+    cv_folds?: 3 | 5 | null;
     preprocessing: PreprocessingConfig;
   };
   metrics_json: ExperimentMetricsPayload | null;
@@ -1158,6 +1163,7 @@ export async function createExperiment(
     test_size?: number;
     random_seed?: number;
     stratify?: boolean;
+    cv_folds?: 3 | 5 | null;
     preprocessing_config_id?: string | null;
     preprocessing?: PreprocessingConfig | null;
   },

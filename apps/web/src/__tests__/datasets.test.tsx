@@ -59,7 +59,9 @@ describe("Dataset upload and inspection", () => {
 
     const { unmount } = render(wrapAuth(<ProjectDetailWorkspace projectId="proj-1" />));
     await waitFor(() => {
-      expect(screen.getByText(/Upload a CSV or XLSX file \(up to 10 MB\)\./i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Upload a CSV or XLSX file \(up to 5,000 rows, max 10 MB\)\./i),
+      ).toBeInTheDocument();
     });
     expect(screen.queryByText(/50 MB/i)).not.toBeInTheDocument();
     unmount();
@@ -89,7 +91,9 @@ describe("Dataset upload and inspection", () => {
 
     render(wrapAuth(<ProjectDetailWorkspace projectId="proj-1" />));
     await waitFor(() => {
-      expect(screen.getByText(/Upload a CSV or XLSX file \(up to 8 MB\)\./i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Upload a CSV or XLSX file \(up to 5,000 rows, max 8 MB\)\./i),
+      ).toBeInTheDocument();
     });
   });
 

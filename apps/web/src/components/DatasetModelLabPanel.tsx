@@ -104,6 +104,7 @@ export function DatasetModelLabPanel({
   const [experimentName, setExperimentName] = useState("");
   const [selectedPrepId, setSelectedPrepId] = useState<string>("__inline__");
   const [testSize, setTestSize] = useState(0.2);
+  const [cvFolds, setCvFolds] = useState<"" | "3" | "5">("");
   const [randomSeed, setRandomSeed] = useState(42);
   const [stratify, setStratify] = useState(true);
 
@@ -220,6 +221,7 @@ export function DatasetModelLabPanel({
         test_size: testSize,
         random_seed: randomSeed,
         stratify,
+        cv_folds: cvFolds ? (Number(cvFolds) as 3 | 5) : null,
         preprocessing_config_id: selectedPrepId === "__inline__" ? null : selectedPrepId,
       });
       setActiveExperiment(created);
@@ -443,70 +445,91 @@ export function DatasetModelLabPanel({
             </select>
           </div>
 
-          <div>
-            <label
-              htmlFor="lab-exp-name"
-              className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
-            >
-              Experiment Name (optional)
-            </label>
-            <input
-              id="lab-exp-name"
-              type="text"
-              placeholder={`${taskType} (${targetColumn || "target"})`}
-              value={experimentName}
-              onChange={(e) => setExperimentName(e.target.value)}
-              className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] placeholder:text-[#5E5A50]/70 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:placeholder:text-[#898989]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="lab-test-size"
-              className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
-            >
-              Held-Out Test Ratio
-            </label>
-            <input
-              id="lab-test-size"
-              type="number"
-              min="0.1"
-              max="0.5"
-              step="0.05"
-              value={testSize}
-              onChange={(e) => setTestSize(Number(e.target.value) || 0.2)}
-              className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
+          <div className="md:col-span-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
               <label
-                htmlFor="lab-seed"
+                htmlFor="lab-exp-name"
                 className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
               >
-                Random Seed
+                Experiment Name (optional)
               </label>
               <input
-                id="lab-seed"
+                id="lab-exp-name"
+                type="text"
+                placeholder={`${taskType} (${targetColumn || "target"})`}
+                value={experimentName}
+                onChange={(e) => setExperimentName(e.target.value)}
+                className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] placeholder:text-[#5E5A50]/70 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:placeholder:text-[#898989]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="lab-test-size"
+                className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+              >
+                Held-Out Test Ratio
+              </label>
+              <input
+                id="lab-test-size"
                 type="number"
-                min="0"
-                value={randomSeed}
-                onChange={(e) => setRandomSeed(Number(e.target.value) || 0)}
+                min="0.1"
+                max="0.5"
+                step="0.05"
+                value={testSize}
+                onChange={(e) => setTestSize(Number(e.target.value) || 0.2)}
                 className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
               />
             </div>
-            <div className="flex items-end pb-1.5">
-              <label className="flex items-center gap-1.5 text-xs text-[#1F1E1B] dark:text-[#EDEDED]">
-                <input
-                  type="checkbox"
-                  disabled={taskType !== "classification"}
-                  checked={stratify}
-                  onChange={(e) => setStratify(e.target.checked)}
-                  className="accent-[#006239] dark:accent-[#3ECF8E]"
-                />
-                Stratify split
+
+            <div>
+              <label
+                htmlFor="lab-cv-folds"
+                className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+              >
+                Cross-Validation
               </label>
+              <select
+                id="lab-cv-folds"
+                value={cvFolds}
+                onChange={(e) => setCvFolds(e.target.value as "" | "3" | "5")}
+                className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+              >
+                <option value="">Off (Holdout only)</option>
+                <option value="3">3-Fold CV</option>
+                <option value="5">5-Fold CV</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="lab-seed"
+                  className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+                >
+                  Random Seed
+                </label>
+                <input
+                  id="lab-seed"
+                  type="number"
+                  min="0"
+                  value={randomSeed}
+                  onChange={(e) => setRandomSeed(Number(e.target.value) || 0)}
+                  className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                />
+              </div>
+              <div className="flex items-end pb-1.5">
+                <label className="flex items-center gap-1.5 text-xs text-[#1F1E1B] dark:text-[#EDEDED]">
+                  <input
+                    type="checkbox"
+                    disabled={taskType !== "classification"}
+                    checked={stratify}
+                    onChange={(e) => setStratify(e.target.checked)}
+                    className="accent-[#006239] dark:accent-[#3ECF8E]"
+                  />
+                  Stratify split
+                </label>
+              </div>
             </div>
           </div>
         </div>
@@ -588,9 +611,16 @@ export function DatasetModelLabPanel({
                 {activeMetrics.split.random_seed}
               </p>
             </div>
-            <span className="rounded bg-[#E6F4EC] px-2.5 py-1 text-xs font-medium text-emerald-800 dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
-              {activeExperiment.task_type}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {activeMetrics.cv_folds ? (
+                <span className="rounded bg-[#E6F4EC] px-2.5 py-1 text-xs font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                  {activeMetrics.cv_folds}-Fold CV
+                </span>
+              ) : null}
+              <span className="rounded bg-[#E6F4EC] px-2.5 py-1 text-xs font-medium text-emerald-800 dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                {activeExperiment.task_type}
+              </span>
+            </div>
           </div>
 
           <p className="rounded bg-[#F0ECE3] px-3 py-2 text-xs text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
@@ -617,6 +647,9 @@ export function DatasetModelLabPanel({
                     <th className="px-3 py-2">F1 (Macro)</th>
                     <th className="px-3 py-2">F1 (Weighted)</th>
                     <th className="px-3 py-2">ROC-AUC</th>
+                    {activeMetrics.cv_folds ? (
+                      <th className="whitespace-nowrap px-3 py-2">CV F1 (Mean ± Std)</th>
+                    ) : null}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#2A2A2A] dark:text-[#A1A1A1]">
@@ -638,6 +671,13 @@ export function DatasetModelLabPanel({
                         {formatMetric(row.metrics.f1_weighted)}
                       </td>
                       <td className="px-3 py-2">{formatMetric(row.metrics.roc_auc)}</td>
+                      {activeMetrics.cv_folds ? (
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {typeof row.cv_mean === "number" && typeof row.cv_std === "number"
+                            ? `${formatMetric(row.cv_mean)} ± ${formatMetric(row.cv_std)}`
+                            : "—"}
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>
@@ -651,6 +691,9 @@ export function DatasetModelLabPanel({
                     <th className="px-3 py-2">MAE</th>
                     <th className="px-3 py-2">MSE</th>
                     <th className="px-3 py-2">R²</th>
+                    {activeMetrics.cv_folds ? (
+                      <th className="whitespace-nowrap px-3 py-2">CV RMSE (Mean ± Std)</th>
+                    ) : null}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#2A2A2A] dark:text-[#A1A1A1]">
@@ -670,6 +713,13 @@ export function DatasetModelLabPanel({
                       <td className="px-3 py-2">{formatMetric(row.metrics.mae)}</td>
                       <td className="px-3 py-2">{formatMetric(row.metrics.mse)}</td>
                       <td className="px-3 py-2">{formatMetric(row.metrics.r2)}</td>
+                      {activeMetrics.cv_folds ? (
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {typeof row.cv_mean === "number" && typeof row.cv_std === "number"
+                            ? `${formatMetric(row.cv_mean)} ± ${formatMetric(row.cv_std)}`
+                            : "—"}
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>

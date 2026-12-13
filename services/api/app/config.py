@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     cors_origins: str = ",".join(DEFAULT_CORS_ORIGINS)
 
     max_upload_mb: int = Field(default=10, ge=1, le=500)
-    max_dataset_rows: int = Field(default=100_000, ge=10)
+    max_dataset_rows: int = Field(default=5_000, ge=10)
     max_dataset_columns: int = Field(default=200, ge=1, le=5_000)
     max_rows_for_interactive_eda: int = Field(default=50_000, ge=100)
     max_training_rows: int = Field(default=50_000, ge=100)

@@ -605,6 +605,11 @@ export function ExperimentsWorkspace() {
                   const metric = getPrimaryMetricInfo(exp);
                   const createdDate = new Date(exp.created_at).toLocaleDateString();
                   const isSucceeded = exp.status === "succeeded";
+                  const rowCvFolds =
+                    exp.metrics_json?.cv_folds ??
+                    (typeof exp.config_json?.cv_folds === "number"
+                      ? exp.config_json.cv_folds
+                      : null);
                   return (
                     <tr
                       key={exp.id}
@@ -626,8 +631,13 @@ export function ExperimentsWorkspace() {
                         />
                       </td>
                       <td className="px-3 py-2.5">
-                        <div className="font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
-                          {exp.name}
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
+                          <span>{exp.name}</span>
+                          {rowCvFolds ? (
+                            <span className="rounded bg-[#E6F4EC] px-1.5 py-0.5 text-[10px] font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                              {rowCvFolds}-Fold CV
+                            </span>
+                          ) : null}
                         </div>
                         <div className="mt-0.5 text-xs text-[#5E5A50] dark:text-[#898989]">
                           <Link

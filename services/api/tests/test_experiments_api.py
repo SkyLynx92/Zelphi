@@ -615,3 +615,48 @@ def test_stale_running_and_queued_experiments_auto_recover_to_failed() -> None:
     global_by_id = {item["id"]: item for item in global_listed.json()["items"]}
     assert global_by_id[str(global_stale_id)]["status"] == "failed"
     assert global_by_id[str(global_stale_id)]["error_code"] == "WORKER_INTERRUPTED"
+
+
+def test_create_experiment_kfold_cv_persisted_and_invalid_rejected() -> None:
+    """Verify optional cv_folds=3 persists in config/metrics and invalid folds return 422."""
+    client, headers_a, _, _ = _build_client()
+    _, dataset_id = _upload_training_csv(client, headers_a)
+
+    invalid_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Invalid CV",
+            "task_type": "classification",
+            "target_column": "churn",
+            "models": ["logistic_regression"],
+            "cv_folds": 4,
+        },
+    )
+    assert invalid_resp.status_code == 422
+
+    cv_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "CV Cls Run",
+            "task_type": "classification",
+            "target_column": "churn",
+            "models": ["logistic_regression"],
+            "cv_folds": 3,
+        },
+    )
+    assert cv_resp.status_code == 202
+    exp_id = cv_resp.json()["id"]
+    assert cv_resp.json()["config_json"]["cv_folds"] == 3
+
+    fetched = client.get(f"/api/v1/experiments/{exp_id}", headers=headers_a)
+    assert fetched.status_code == 200
+    body = fetched.json()
+    assert body["status"] == "succeeded"
+    assert body["config_json"]["cv_folds"] == 3
+    assert body["metrics_json"]["cv_folds"] == 3
+    assert body["metrics_json"]["cv_metric"] == "f1_weighted"
+    for model_row in body["metrics_json"]["models"]:
+        assert isinstance(model_row["cv_mean"], float)
+        assert isinstance(model_row["cv_std"], float)

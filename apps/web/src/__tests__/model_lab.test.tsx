@@ -592,4 +592,189 @@ describe("DatasetModelLabPanel", () => {
     expect(elasticNet.checked).toBe(false);
     expect(ridgeReg.checked).toBe(true);
   });
+
+  it("submits cv_folds=3 and renders conditional CV columns and badges for classification and regression", async () => {
+    const cvClassificationExp = {
+      id: "exp-cv-cls",
+      project_id: "proj-1",
+      dataset_id: "ds-1",
+      preprocessing_config_id: null,
+      job_id: "job-cv-1",
+      owner_id: "u-1",
+      name: "CV Classification Run",
+      task_type: "classification",
+      target_column: "churn",
+      status: "succeeded",
+      config_json: {
+        task_type: "classification",
+        target_column: "churn",
+        models: ["dummy_classifier", "logistic_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: true,
+        cv_folds: 3,
+        preprocessing: {},
+      },
+      metrics_json: {
+        task_type: "classification",
+        target_column: "churn",
+        primary_metric: "f1_weighted",
+        cv_folds: 3,
+        cv_metric: "f1_weighted",
+        best_model_name: "logistic_regression",
+        best_model_display_name: "Logistic Regression",
+        baseline_model_name: "dummy_classifier",
+        split: {
+          rows_before_cleaning: 30,
+          rows_after_cleaning: 30,
+          train_rows: 24,
+          test_rows: 6,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: true,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [],
+        models: [
+          {
+            model_name: "logistic_regression",
+            display_name: "Logistic Regression",
+            is_baseline: false,
+            cv_mean: 0.872,
+            cv_std: 0.0145,
+            metrics: {
+              accuracy: 0.88,
+              precision_weighted: 0.88,
+              recall_weighted: 0.88,
+              f1_macro: 0.87,
+              f1_weighted: 0.88,
+              roc_auc: 0.91,
+            },
+          },
+        ],
+        warnings: [],
+        disclosure: "Evaluated strictly on held-out test rows.",
+      },
+      best_model_name: "logistic_regression",
+      artifact_path: "u-1/experiments/exp-cv-cls/best_model.joblib",
+      error_code: null,
+      error_message_safe: null,
+      created_at: "2026-12-10T00:00:00Z",
+      started_at: null,
+      finished_at: "2026-12-10T00:00:02Z",
+    };
+
+    const cvRegressionExp = {
+      ...cvClassificationExp,
+      id: "exp-cv-reg",
+      name: "CV Regression Run",
+      task_type: "regression",
+      target_column: "age",
+      config_json: {
+        ...cvClassificationExp.config_json,
+        task_type: "regression",
+        target_column: "age",
+        models: ["dummy_regressor", "ridge_regression"],
+        cv_folds: 5,
+      },
+      metrics_json: {
+        ...cvClassificationExp.metrics_json,
+        task_type: "regression",
+        target_column: "age",
+        primary_metric: "rmse",
+        cv_folds: 5,
+        cv_metric: "rmse",
+        best_model_name: "ridge_regression",
+        best_model_display_name: "Ridge Regression",
+        baseline_model_name: "dummy_regressor",
+        models: [
+          {
+            model_name: "ridge_regression",
+            display_name: "Ridge Regression",
+            is_baseline: false,
+            cv_mean: 1.2345,
+            cv_std: 0.1111,
+            metrics: { rmse: 1.2, mae: 0.9, mse: 1.44, r2: 0.85 },
+          },
+          {
+            model_name: "dummy_regressor",
+            display_name: "Dummy Baseline (Mean)",
+            is_baseline: true,
+            cv_mean: null,
+            cv_std: null,
+            metrics: { rmse: 3.1, mae: 2.4, mse: 9.61, r2: 0.0 },
+          },
+        ],
+      },
+      best_model_name: "ridge_regression",
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/preprocessing")) {
+        return new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/v1/datasets/ds-1/experiments") && init?.method === "POST") {
+        return new Response(JSON.stringify(cvClassificationExp), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/v1/datasets/ds-1/experiments")) {
+        return new Response(
+          JSON.stringify({
+            items: [cvClassificationExp, cvRegressionExp],
+            limit: 50,
+            offset: 0,
+            count: 2,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ detail: "Unexpected request" }), { status: 500 });
+    });
+
+    render(
+      <DatasetModelLabPanel
+        datasetId="ds-1"
+        accessToken="token-user-a"
+        columns={COLUMNS}
+      />,
+    );
+
+    const cvSelect = (await screen.findByLabelText("Cross-Validation")) as HTMLSelectElement;
+    expect(cvSelect.value).toBe("");
+
+    fireEvent.change(cvSelect, { target: { value: "3" } });
+    expect(cvSelect.value).toBe("3");
+
+    // Classification table shows CV F1 column and 3-Fold CV header badge
+    expect(screen.getByText("CV F1 (Mean ± Std)")).toBeInTheDocument();
+    expect(screen.getByText("0.8720 ± 0.0145")).toBeInTheDocument();
+    expect(screen.getAllByText("3-Fold CV").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start Training" }));
+
+    await waitFor(() => {
+      const postCall = fetchSpy.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/api/v1/datasets/ds-1/experiments") && init?.method === "POST",
+      );
+      expect(postCall).toBeDefined();
+      const parsedBody = JSON.parse(String(postCall![1]?.body)) as { cv_folds?: number | null };
+      expect(parsedBody.cv_folds).toBe(3);
+    });
+
+    // Switch to regression run with 5-Fold CV -> shows CV RMSE column and fallback "—"
+    const viewButtons = screen.getAllByRole("button", { name: "View" });
+    fireEvent.click(viewButtons[1]!);
+    expect(await screen.findByText("CV RMSE (Mean ± Std)")).toBeInTheDocument();
+    expect(screen.getByText("1.2345 ± 0.1111")).toBeInTheDocument();
+    expect(screen.getByText("5-Fold CV", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1);
+  });
 });

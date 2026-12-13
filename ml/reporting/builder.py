@@ -283,9 +283,23 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
                 "model_name": row.get("model_name"),
                 "display_name": row.get("display_name"),
                 "is_baseline": bool(row.get("is_baseline", False)),
+                "cv_mean": row.get("cv_mean"),
+                "cv_std": row.get("cv_std"),
                 "metrics": scalar_metrics,
             }
         )
+
+    cv_folds = (
+        metrics.get("cv_folds") if metrics.get("cv_folds") is not None else config.get("cv_folds")
+    )
+    compact_importances = [
+        {
+            "feature": item.get("feature"),
+            "normalized_importance": item.get("normalized_importance"),
+        }
+        for item in _as_list(metrics.get("feature_importances"))[:5]
+        if isinstance(item, dict) and item.get("feature") is not None
+    ]
 
     return {
         "experiment_id": str(experiment.get("id", "")),
@@ -294,6 +308,8 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
         "task_type": experiment.get("task_type"),
         "target_column": experiment.get("target_column"),
         "primary_metric": metrics.get("primary_metric"),
+        "cv_folds": cv_folds,
+        "cv_metric": metrics.get("cv_metric"),
         "best_model_name": experiment.get("best_model_name") or metrics.get("best_model_name"),
         "baseline_model_name": metrics.get("baseline_model_name"),
         "random_seed": config.get("random_seed", split.get("random_seed")),
@@ -303,6 +319,8 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
         "split": split,
         "class_distribution": _as_list(metrics.get("class_distribution"))[:15],
         "models": compact_models,
+        "feature_importance_method": metrics.get("feature_importance_method"),
+        "feature_importances": compact_importances,
         "warnings": _as_list(metrics.get("warnings"))[:10],
         "disclosure": metrics.get("disclosure"),
     }

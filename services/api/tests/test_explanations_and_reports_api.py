@@ -159,7 +159,12 @@ def _build_client(
     )
 
 
-def _setup_analyzed_dataset(client: TestClient, headers: dict[str, str]) -> tuple[str, str, str]:
+def _setup_analyzed_dataset(
+    client: TestClient,
+    headers: dict[str, str],
+    *,
+    cv_folds: int | None = None,
+) -> tuple[str, str, str]:
     project_id = str(
         client.post("/api/v1/projects", headers=headers, json={"name": "M6 Project"}).json()["id"]
     )
@@ -172,17 +177,20 @@ def _setup_analyzed_dataset(client: TestClient, headers: dict[str, str]) -> tupl
     )
     assert client.post(f"/api/v1/datasets/{dataset_id}/profile", headers=headers).status_code == 202
     assert client.post(f"/api/v1/datasets/{dataset_id}/eda", headers=headers).status_code == 202
+    exp_payload: dict[str, Any] = {
+        "name": "Churn Classifier",
+        "task_type": "classification",
+        "target_column": "churn",
+        "models": ["dummy_classifier", "logistic_regression"],
+        "test_size": 0.25,
+        "random_seed": 42,
+    }
+    if cv_folds is not None:
+        exp_payload["cv_folds"] = cv_folds
     exp_resp = client.post(
         f"/api/v1/datasets/{dataset_id}/experiments",
         headers=headers,
-        json={
-            "name": "Churn Classifier",
-            "task_type": "classification",
-            "target_column": "churn",
-            "models": ["dummy_classifier", "logistic_regression"],
-            "test_size": 0.25,
-            "random_seed": 42,
-        },
+        json=exp_payload,
     )
     assert exp_resp.status_code == 202
     experiment_id = str(exp_resp.json()["id"])
@@ -229,7 +237,7 @@ def test_groq_explanation_uses_grounded_summary_only_and_never_raw_rows() -> Non
         groq_api_key="test-secret-groq-key",
         groq_transport=httpx.MockTransport(handler),
     )
-    _, dataset_id, experiment_id = _setup_analyzed_dataset(client, headers_a)
+    _, dataset_id, experiment_id = _setup_analyzed_dataset(client, headers_a, cv_folds=3)
 
     resp = client.post(
         f"/api/v1/datasets/{dataset_id}/explanations",
@@ -248,8 +256,19 @@ def test_groq_explanation_uses_grounded_summary_only_and_never_raw_rows() -> Non
     assert data["prompt_version"] == "v1.0.0"
     assert "AI-Assisted" in data["label"]
     assert data["grounded_summary"]["raw_rows_included"] is False
+    exp_summary = data["grounded_summary"]["experiment"]
+    assert exp_summary["cv_folds"] == 3
+    assert exp_summary["cv_metric"] == "f1_weighted"
+    assert isinstance(exp_summary["models"][0]["cv_mean"], float)
+    assert isinstance(exp_summary["models"][0]["cv_std"], float)
+    assert exp_summary["feature_importance_method"] == "coefficients"
+    assert 1 <= len(exp_summary["feature_importances"]) <= 5
+    assert {"feature", "normalized_importance"} == set(exp_summary["feature_importances"][0].keys())
     assert len(captured_requests) == 1
     sent_payload = json.dumps(captured_requests[0])
+    user_message = str(captured_requests[0]["messages"][1]["content"])
+    assert '"cv_folds": 3' in user_message
+    assert '"feature_importance_method": "coefficients"' in user_message
     assert "secret_raw_row_token" not in sent_payload
     assert "test-secret-groq-key" not in json.dumps(data)
 

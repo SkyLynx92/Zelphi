@@ -379,7 +379,7 @@ describe("PlaygroundWorkspace", () => {
     await screen.findByLabelText(/tenure/i);
     fireEvent.click(screen.getByRole("button", { name: "Batch CSV" }));
     expect(screen.getByRole("heading", { name: "Batch CSV Predictions" })).toBeInTheDocument();
-    expect(screen.getByText(/Upload up to 10,000 rows/i)).toBeInTheDocument();
+    expect(screen.getByText(/Upload up to 5,000 rows/i)).toBeInTheDocument();
     expect(screen.getByText("No CSV file selected.")).toBeInTheDocument();
 
     // 1. Client-side sample template download

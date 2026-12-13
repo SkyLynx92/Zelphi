@@ -599,7 +599,7 @@ export function PlaygroundWorkspace() {
                     Batch CSV Predictions
                   </h2>
                   <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
-                    Upload up to 10,000 rows (.csv, max 5 MB). Original columns are preserved with
+                    Upload up to 5,000 rows (.csv, max 5 MB). Original columns are preserved with
                     predicted_{schema?.target_column ?? selectedExperiment?.target_column ?? "target"}{" "}
                     appended.
                   </p>

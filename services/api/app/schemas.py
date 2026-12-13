@@ -397,6 +397,7 @@ class ExperimentCreateRequest(BaseModel):
     test_size: float = Field(default=0.2, ge=0.1, le=0.5)
     random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
     stratify: bool = True
+    cv_folds: Literal[3, 5] | None = None
     preprocessing_config_id: UUID | None = None
     preprocessing: PreprocessingConfig | None = None
 

@@ -279,7 +279,7 @@ def parse_and_validate_dataset(
     filename: str,
     raw_bytes: bytes,
     max_bytes: int,
-    max_rows: int = 100_000,
+    max_rows: int = 5_000,
     max_columns: int = 200,
 ) -> ParsedDataset:
     """Validate file type, size, signature, and dimensions, then infer schema."""
@@ -308,10 +308,16 @@ def parse_and_validate_dataset(
             code="EMPTY_DATASET",
             status_code=400,
         )
-    if row_count > max_rows or column_count > max_columns:
+    if row_count > max_rows:
+        raise DatasetValidationError(
+            f"Dataset exceeds the maximum limit of {max_rows:,} rows.",
+            code="DATASET_DIMENSIONS_EXCEEDED",
+            status_code=422,
+        )
+    if column_count > max_columns:
         raise DatasetValidationError(
             f"Dataset dimensions ({row_count} rows x {column_count} columns) exceed safe limits "
-            f"({max_rows} rows x {max_columns} columns).",
+            f"({max_rows:,} rows x {max_columns} columns).",
             code="DATASET_DIMENSIONS_EXCEEDED",
             status_code=422,
         )

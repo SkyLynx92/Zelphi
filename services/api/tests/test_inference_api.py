@@ -262,8 +262,8 @@ def test_batch_csv_prediction_streaming_and_security() -> None:
         == 422
     )
 
-    # Exceeding 10,000 rows (while remaining under 5 MB) -> 422
-    too_many_rows = b"age,salary\n" + (b"30,60000\n" * 10_001)
+    # Exceeding 5,000 rows (while remaining under 5 MB) -> 422
+    too_many_rows = b"age,salary\n" + (b"30,60000\n" * 5_001)
     assert len(too_many_rows) < 5 * 1024 * 1024
     too_many_resp = client.post(
         f"/api/v1/experiments/{cls_id}/predict-batch",
@@ -271,7 +271,7 @@ def test_batch_csv_prediction_streaming_and_security() -> None:
         files={"file": ("too_many_rows.csv", too_many_rows, "text/csv")},
     )
     assert too_many_resp.status_code == 422
-    assert "10,000" in too_many_resp.json()["message"]
+    assert "5,000" in too_many_resp.json()["message"]
 
     # Valid classification batch CSV
     cls_batch = client.post(

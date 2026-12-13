@@ -140,6 +140,7 @@ def start_experiment_training(
             test_size=payload.test_size,
             random_seed=payload.random_seed,
             stratify=payload.stratify,
+            cv_folds=payload.cv_folds,
             preprocessing=prep_config,
         )
     except ValueError as exc:
@@ -380,7 +381,7 @@ def delete_experiment(
 
 
 _MAX_BATCH_UPLOAD_BYTES = 5 * 1024 * 1024
-_MAX_BATCH_ROWS = 10_000
+_MAX_BATCH_ROWS = 5_000
 
 
 async def _read_bounded_csv_upload(upload: UploadFile, max_bytes: int) -> bytes:

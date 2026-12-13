@@ -129,6 +129,18 @@ def test_rejects_empty_oversized_binary_malformed_macro_and_excess_dimensions() 
             max_rows=3,
         )
     assert dim_exc.value.code == "DATASET_DIMENSIONS_EXCEEDED"
+    assert "3 rows" in dim_exc.value.message
+
+    # Default 5,000-row cap rejects 5,001 rows cleanly
+    over_5k_csv = b"x\n" + (b"1\n" * 5_001)
+    with pytest.raises(DatasetValidationError) as default_row_exc:
+        parse_and_validate_dataset(
+            filename="over_5k.csv",
+            raw_bytes=over_5k_csv,
+            max_bytes=10 * 1024 * 1024,
+        )
+    assert default_row_exc.value.status_code == 422
+    assert "5,000 rows" in default_row_exc.value.message
 
 
 def test_schema_inference_safe_names_overrides_and_json_preview() -> None:

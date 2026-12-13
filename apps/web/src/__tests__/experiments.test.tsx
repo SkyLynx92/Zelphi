@@ -70,12 +70,15 @@ const SAMPLE_EXPERIMENTS: ExperimentRecord[] = [
       test_size: 0.2,
       random_seed: 42,
       stratify: true,
+      cv_folds: 5,
       preprocessing: BASE_PREPROCESSING,
     },
     metrics_json: {
       task_type: "classification",
       target_column: "churn",
       primary_metric: "f1_weighted",
+      cv_folds: 5,
+      cv_metric: "f1_weighted",
       best_model_name: "random_forest_classifier",
       best_model_display_name: "Random Forest Classifier",
       baseline_model_name: "dummy_classifier",
@@ -478,5 +481,13 @@ describe("ExperimentsWorkspace", () => {
     const secondAlert = await screen.findByRole("alert");
     fireEvent.click(within(secondAlert).getByRole("button", { name: "Dismiss error" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("displays CV fold badge on experiment rows when CV was enabled", async () => {
+    mockBaseResponses();
+    renderWorkspace();
+    await screen.findByText("Churn RF Baseline");
+    expect(screen.getByText("5-Fold CV")).toBeInTheDocument();
+    expect(screen.queryByText("3-Fold CV")).not.toBeInTheDocument();
   });
 });

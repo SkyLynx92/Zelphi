@@ -235,7 +235,7 @@ class InMemoryDatasetRepository:
 def _make_client(
     *,
     max_upload_mb: int = 10,
-    max_dataset_rows: int = 100_000,
+    max_dataset_rows: int = 5_000,
     max_dataset_columns: int = 200,
     fail_on_create: bool = False,
 ) -> tuple[TestClient, InMemoryDatasetStorage]:
@@ -556,8 +556,23 @@ def test_upload_enforces_configurable_row_and_column_limits() -> None:
         files={"file": ("many_rows.csv", too_many_rows_csv, "text/csv")},
     )
     assert row_resp.status_code == 422
-    assert "exceed safe limits" in row_resp.json()["message"]
-    assert "10 rows x 4 columns" in row_resp.json()["message"]
+    assert "maximum limit of 10 rows" in row_resp.json()["message"]
+
+    # Default client settings enforce unified 5,000-row upload cap
+    default_client, _ = _make_client()
+    default_proj = default_client.post(
+        "/api/v1/projects",
+        headers=headers,
+        json={"name": "Default Row Cap Project"},
+    ).json()["id"]
+    over_5k_csv = b"a,b\n" + (b"1,2\n" * 5_001)
+    default_row_resp = default_client.post(
+        f"/api/v1/projects/{default_proj}/datasets",
+        headers=headers,
+        files={"file": ("over_5k.csv", over_5k_csv, "text/csv")},
+    )
+    assert default_row_resp.status_code == 422
+    assert "5,000 rows" in default_row_resp.json()["message"]
 
     too_many_cols_csv = b"c1,c2,c3,c4,c5\n1,2,3,4,5\n6,7,8,9,10\n"
     col_resp = client.post(

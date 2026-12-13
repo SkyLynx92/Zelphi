@@ -18,7 +18,7 @@ from sklearn.ensemble import (
     RandomForestRegressor,
 )
 from sklearn.linear_model import ElasticNet, LogisticRegression, Ridge, SGDClassifier
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 
 from ml.datasets.io import infer_schema
@@ -152,6 +152,9 @@ def _build_estimator(model_name: str, random_seed: int) -> Any:
     raise TrainingValidationError("UNSUPPORTED_MODEL", f"Unsupported model: {model_name}.")
 
 
+MAX_CV_ROWS = 5_000
+
+
 def _model_rank_key(
     task_type: TaskType,
     metrics: dict[str, Any],
@@ -169,6 +172,143 @@ def _model_rank_key(
         -(float(rmse_val) if rmse_val is not None else 1e18),
         -(float(mae_val) if mae_val is not None else 1e18),
     )
+
+
+def _prepare_cv_context(
+    x_train: pd.DataFrame,
+    y_train: pd.Series,
+    config: TrainingConfig,
+    warnings: list[str],
+) -> tuple[pd.DataFrame, pd.Series, KFold | StratifiedKFold, str] | None:
+    """Prepare memory-bounded, leakage-free CV splits strictly from the training fold."""
+    if config.cv_folds is None:
+        return None
+
+    cv_folds = int(config.cv_folds)
+    if len(x_train) < cv_folds:
+        warnings.append(
+            f"Cross-validation skipped because the training split has only {len(x_train)} row(s), "
+            f"fewer than the requested {cv_folds} folds."
+        )
+        return None
+
+    if len(x_train) > MAX_CV_ROWS:
+        use_stratified_sample = False
+        if config.task_type == "classification":
+            counts = y_train.value_counts()
+            n_classes = int(len(counts))
+            min_class = int(counts.min()) if not counts.empty else 0
+            remainder = len(x_train) - MAX_CV_ROWS
+            use_stratified_sample = (
+                min_class >= 2 and remainder >= n_classes and n_classes <= MAX_CV_ROWS
+            )
+
+        if use_stratified_sample:
+            x_cv, _, y_cv, _ = train_test_split(
+                x_train,
+                y_train,
+                train_size=MAX_CV_ROWS,
+                random_state=config.random_seed,
+                stratify=y_train,
+            )
+        else:
+            sample_idx = x_train.sample(n=MAX_CV_ROWS, random_state=config.random_seed).index
+            x_cv = x_train.loc[sample_idx]
+            y_cv = y_train.loc[sample_idx]
+
+        warnings.append(
+            f"Cross-validation subsampled training rows to {MAX_CV_ROWS:,} "
+            f"(seed={config.random_seed}) to stay within memory limits."
+        )
+    else:
+        x_cv = x_train
+        y_cv = y_train
+
+    if config.task_type == "classification":
+        counts = y_cv.value_counts()
+        min_class_count = int(counts.min()) if not counts.empty else 0
+        if min_class_count >= cv_folds:
+            splitter: KFold | StratifiedKFold = StratifiedKFold(
+                n_splits=cv_folds,
+                shuffle=True,
+                random_state=config.random_seed,
+            )
+        else:
+            splitter = KFold(
+                n_splits=cv_folds,
+                shuffle=True,
+                random_state=config.random_seed,
+            )
+            warnings.append(
+                f"StratifiedKFold fell back to standard KFold because the smallest class in the "
+                f"training split has {min_class_count} sample(s) (fewer than {cv_folds} folds)."
+            )
+        return x_cv, y_cv, splitter, "f1_weighted"
+
+    splitter = KFold(
+        n_splits=cv_folds,
+        shuffle=True,
+        random_state=config.random_seed,
+    )
+    return x_cv, y_cv, splitter, "neg_root_mean_squared_error"
+
+
+def _compute_candidate_cv_scores(
+    model_name: str,
+    numeric_features: list[str],
+    categorical_features: list[str],
+    config: TrainingConfig,
+    cv_context: tuple[pd.DataFrame, pd.Series, KFold | StratifiedKFold, str],
+    warnings: list[str],
+) -> tuple[float | None, float | None]:
+    """Run sequential single-threaded CV with an unfitted pipeline so folds remain leak-free."""
+    x_cv, y_cv, splitter, scoring = cv_context
+    prep_pipe = build_preprocessing_pipeline(
+        numeric_features,
+        categorical_features,
+        config.preprocessing,
+    )
+    estimator = _build_estimator(model_name, config.random_seed)
+    needs_dense = model_name in (
+        "hist_gradient_boosting_classifier",
+        "hist_gradient_boosting_regressor",
+    )
+    cv_pipe = Pipeline(
+        steps=[
+            ("preprocessing", prep_pipe),
+            ("cast", Float32Transformer(to_dense=needs_dense)),
+            ("model", estimator),
+        ]
+    )
+    try:
+        scores = cross_val_score(
+            cv_pipe,
+            x_cv,
+            y_cv,
+            cv=splitter,
+            scoring=scoring,
+            n_jobs=1,
+            error_score="raise",
+        )
+        if scoring == "neg_root_mean_squared_error":
+            scores = -scores
+        if len(scores) == 0 or not bool(np.all(np.isfinite(scores))):
+            warnings.append(
+                f"Cross-validation for '{_display_model_name(model_name)}' "
+                "produced non-finite scores."
+            )
+            return None, None
+        return (
+            _safe_float(float(np.mean(scores)), digits=6),
+            _safe_float(float(np.std(scores)), digits=6),
+        )
+    except Exception:
+        warnings.append(
+            f"Cross-validation failed for '{_display_model_name(model_name)}' and was omitted."
+        )
+        return None, None
+    finally:
+        del cv_pipe
 
 
 def inspect_target_column(
@@ -514,6 +654,12 @@ def train_and_evaluate(
     class_labels = (
         sorted(str(v) for v in y_train.unique()) if config.task_type == "classification" else None
     )
+    cv_context = _prepare_cv_context(x_train, y_train, config, warnings)
+    cv_metric_name: str | None = (
+        ("f1_weighted" if config.task_type == "classification" else "rmse")
+        if config.cv_folds is not None
+        else None
+    )
 
     for model_name in config.models:
         prep_pipe = build_preprocessing_pipeline(
@@ -550,6 +696,18 @@ def train_and_evaluate(
         else:
             metrics = evaluate_regression(y_test, y_pred)
 
+        cv_mean: float | None = None
+        cv_std: float | None = None
+        if cv_context is not None:
+            cv_mean, cv_std = _compute_candidate_cv_scores(
+                model_name,
+                numeric_features,
+                categorical_features,
+                config,
+                cv_context,
+                warnings,
+            )
+
         is_baseline = model_name in ("dummy_classifier", "dummy_regressor")
         results.append(
             {
@@ -557,6 +715,8 @@ def train_and_evaluate(
                 "display_name": _display_model_name(model_name),
                 "is_baseline": is_baseline,
                 "metrics": metrics,
+                "cv_mean": cv_mean,
+                "cv_std": cv_std,
             }
         )
 
@@ -598,6 +758,8 @@ def train_and_evaluate(
         "task_type": config.task_type,
         "target_column": config.target_column,
         "primary_metric": primary_metric,
+        "cv_folds": config.cv_folds,
+        "cv_metric": cv_metric_name,
         "best_model_name": best_model_name,
         "best_model_display_name": best_entry["display_name"],
         "baseline_model_name": baseline_entry["model_name"],

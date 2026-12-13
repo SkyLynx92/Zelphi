@@ -234,8 +234,8 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
               Upload dataset
             </h2>
             <p className="mt-1 text-sm text-[#5E5A50] dark:text-[#898989]">
-              Upload a CSV or XLSX file (up to {maxUploadMb} MB). Original files are stored
-              privately and never modified in place.
+              Upload a CSV or XLSX file (up to 5,000 rows, max {maxUploadMb} MB). Original files
+              are stored privately and never modified in place.
             </p>
 
             <form onSubmit={(e) => void handleUpload(e)} className="mt-4 space-y-4">

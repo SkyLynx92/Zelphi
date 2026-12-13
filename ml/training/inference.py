@@ -15,7 +15,7 @@ from ml.preprocessing.pipeline import _prepare_feature_frame
 from ml.training.explainability import extract_feature_importances
 
 MAX_MODEL_ARTIFACT_BYTES = 50 * 1024 * 1024
-MAX_BATCH_PREDICTION_ROWS = 10_000
+MAX_BATCH_PREDICTION_ROWS = 5_000
 DEFAULT_BATCH_CHUNK_SIZE = 1_000
 _MAX_LOCAL_CONTRIBUTION_FEATURES = 40
 _TOP_LOCAL_CONTRIBUTIONS = 8

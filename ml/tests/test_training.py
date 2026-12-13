@@ -316,3 +316,126 @@ def test_extra_trees_sgd_and_elastic_net_models_and_config_validation() -> None:
     assert {"dummy_regressor", "extra_trees_regressor", "elastic_net"} <= reg_names
     reg_pipe = joblib.load(io.BytesIO(reg_artifact))
     assert len(reg_pipe.predict(reg_df.drop(columns=["price"]).iloc[:4])) == 4
+
+
+def test_kfold_cross_validation_classification_and_regression() -> None:
+    """Verify optional 3-Fold CV for classification/regression and default None behavior."""
+    cls_df = _classification_df()
+    off_cfg = TrainingConfig(
+        task_type="classification",
+        target_column="purchased",
+        models=["logistic_regression"],
+        test_size=0.25,
+        random_seed=42,
+    )
+    off_metrics, _ = train_and_evaluate(cls_df, off_cfg)
+    assert off_metrics["cv_folds"] is None
+    assert off_metrics["cv_metric"] is None
+    for entry in off_metrics["models"]:
+        assert entry["cv_mean"] is None
+        assert entry["cv_std"] is None
+
+    cls_cv_cfg = TrainingConfig(
+        task_type="classification",
+        target_column="purchased",
+        models=["logistic_regression", "random_forest_classifier"],
+        test_size=0.25,
+        random_seed=42,
+        cv_folds=3,
+    )
+    cls_cv_metrics, cls_cv_artifact = train_and_evaluate(cls_df, cls_cv_cfg)
+    assert cls_cv_metrics["cv_folds"] == 3
+    assert cls_cv_metrics["cv_metric"] == "f1_weighted"
+    assert cls_cv_metrics["split"]["fitted_on_train_only"] is True
+    for entry in cls_cv_metrics["models"]:
+        assert isinstance(entry["cv_mean"], float)
+        assert isinstance(entry["cv_std"], float)
+        assert 0.0 <= entry["cv_mean"] <= 1.0
+        assert entry["cv_std"] >= 0.0
+    # Held-out test artifact and metrics remain intact
+    assert joblib.load(io.BytesIO(cls_cv_artifact)).predict(
+        cls_df.dropna().drop(columns=["purchased"]).iloc[:2]
+    ).shape == (2,)
+
+    reg_df = _regression_df()
+    reg_cv_cfg = TrainingConfig(
+        task_type="regression",
+        target_column="price",
+        models=["ridge_regression"],
+        test_size=0.2,
+        random_seed=42,
+        cv_folds=3,
+    )
+    reg_cv_metrics, _ = train_and_evaluate(reg_df, reg_cv_cfg)
+    assert reg_cv_metrics["cv_folds"] == 3
+    assert reg_cv_metrics["cv_metric"] == "rmse"
+    for entry in reg_cv_metrics["models"]:
+        assert isinstance(entry["cv_mean"], float)
+        assert isinstance(entry["cv_std"], float)
+        assert entry["cv_mean"] >= 0.0
+        assert entry["cv_std"] >= 0.0
+
+
+def test_kfold_validation_edge_cases_and_invalid_values() -> None:
+    """Reject invalid cv_folds and handle minority-class fallback and small splits safely."""
+    from pydantic import ValidationError
+
+    for invalid_folds in (2, 4, 10):
+        with pytest.raises(ValidationError):
+            TrainingConfig(
+                task_type="classification",
+                target_column="purchased",
+                models=["logistic_regression"],
+                cv_folds=invalid_folds,
+            )
+
+    # Minority class has only 2 samples in training split -> StratifiedKFold falls back to KFold
+    df_minority = pd.DataFrame(
+        {
+            "x1": np.linspace(-3.0, 3.0, 24),
+            "x2": np.arange(24, dtype=float),
+            "target": ["A"] * 22 + ["B", "B"],
+        }
+    )
+    minority_cfg = TrainingConfig(
+        task_type="classification",
+        target_column="target",
+        models=["logistic_regression"],
+        test_size=0.2,
+        random_seed=42,
+        stratify=False,
+        cv_folds=5,
+    )
+    minority_metrics, _ = train_and_evaluate(df_minority, minority_cfg)
+    assert minority_metrics["cv_folds"] == 5
+    assert minority_metrics["cv_metric"] == "f1_weighted"
+    assert any(
+        "StratifiedKFold fell back to standard KFold" in w for w in minority_metrics["warnings"]
+    )
+    for entry in minority_metrics["models"]:
+        assert isinstance(entry["cv_mean"], float)
+        assert isinstance(entry["cv_std"], float)
+
+    # Small training split (< cv_folds after iqr_drop_train) -> graceful skip with warning
+    small_reg_df = pd.DataFrame(
+        {
+            "x1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 500.0],
+            "x2": [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0],
+            "price": [10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0],
+        }
+    )
+    small_cfg = TrainingConfig(
+        task_type="regression",
+        target_column="price",
+        models=["ridge_regression"],
+        test_size=0.5,
+        random_seed=42,
+        cv_folds=5,
+        preprocessing=PreprocessingConfig(outlier_method="iqr_drop_train"),
+    )
+    small_metrics, _ = train_and_evaluate(small_reg_df, small_cfg)
+    assert small_metrics["cv_folds"] == 5
+    assert any("Cross-validation skipped" in w for w in small_metrics["warnings"])
+    for entry in small_metrics["models"]:
+        assert entry["cv_mean"] is None
+        assert entry["cv_std"] is None

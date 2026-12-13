@@ -181,6 +181,40 @@ def test_grounded_summary_excludes_raw_rows_and_preserves_computed_metrics() -> 
     assert summary["eda"]["top_correlations"][0]["correlation"] == 0.6123
     assert summary["experiment"]["random_seed"] == 42
     assert summary["experiment"]["models"][0]["metrics"]["f1_weighted"] == 0.8712
+    assert summary["experiment"]["cv_folds"] is None
+    assert summary["experiment"]["cv_metric"] is None
+    assert summary["experiment"]["feature_importances"] == []
+
+    # Verify CV and top-5 compact feature importances are included when present
+    exp_with_cv = _sample_experiment()
+    exp_with_cv["config_json"]["cv_folds"] = 3  # type: ignore[index]
+    exp_metrics = exp_with_cv["metrics_json"]
+    exp_metrics["cv_folds"] = 3  # type: ignore[index]
+    exp_metrics["cv_metric"] = "f1_weighted"  # type: ignore[index]
+    exp_metrics["models"][0]["cv_mean"] = 0.865  # type: ignore[index]
+    exp_metrics["models"][0]["cv_std"] = 0.012  # type: ignore[index]
+    exp_metrics["feature_importance_method"] = "coefficients"  # type: ignore[index]
+    exp_metrics["feature_importances"] = [  # type: ignore[index]
+        {"feature": f"f{i}", "importance": 1.0 - i * 0.1, "normalized_importance": 0.3 - i * 0.04}
+        for i in range(7)
+    ]
+
+    cv_summary = build_grounded_summary(
+        dataset=_sample_dataset(),
+        scope="experiment",
+        experiment=exp_with_cv,
+    )
+    exp_summary = cv_summary["experiment"]
+    assert exp_summary["cv_folds"] == 3
+    assert exp_summary["cv_metric"] == "f1_weighted"
+    assert exp_summary["models"][0]["cv_mean"] == 0.865
+    assert exp_summary["models"][0]["cv_std"] == 0.012
+    assert exp_summary["feature_importance_method"] == "coefficients"
+    assert len(exp_summary["feature_importances"]) == 5
+    assert exp_summary["feature_importances"][0] == {
+        "feature": "f0",
+        "normalized_importance": 0.3,
+    }
 
 
 def test_deterministic_report_and_pdf_render_exact_stored_results() -> None:

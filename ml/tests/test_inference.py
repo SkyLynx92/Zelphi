@@ -298,8 +298,8 @@ def test_batch_csv_predictions_classification_regression_and_validation() -> Non
     with pytest.raises(InferenceValidationError, match="no data rows"):
         validate_batch_dataframe(cls_pipe, pd.DataFrame(columns=["x1", "x2"]))
 
-    too_big = pd.DataFrame({"x1": np.ones(10_001), "x2": np.ones(10_001)})
-    with pytest.raises(InferenceValidationError, match="10,000"):
+    too_big = pd.DataFrame({"x1": np.ones(5_001), "x2": np.ones(5_001)})
+    with pytest.raises(InferenceValidationError, match="5,000"):
         validate_batch_dataframe(cls_pipe, too_big)
 
     with pytest.raises(InferenceValidationError, match="expected model feature"):
