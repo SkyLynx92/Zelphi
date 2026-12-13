@@ -1114,6 +1114,113 @@ export async function exportCleanedDatasetCsvFromConfig(
   };
 }
 
+export type ClusteringRunRequestInput = {
+  preprocessing_config_id?: string | null;
+  selected_features?: string[] | null;
+  n_clusters?: number;
+  auto_k?: boolean;
+  numeric_scaling?: "standard" | "minmax" | "robust";
+  random_seed?: number;
+};
+
+export type ClusterKScanItem = {
+  k: number;
+  inertia: number;
+  silhouette: number | null;
+};
+
+export type ClusterProfileItem = {
+  cluster_id: number;
+  label: string;
+  count: number;
+  percentage: number;
+  numeric_means: Record<string, number | null>;
+  categorical_modes: Record<string, string | null>;
+};
+
+export type ClusterPointItem = {
+  x: number;
+  y: number;
+  cluster_id: number;
+  row_index: number;
+};
+
+export type ClusteringRunResponse = {
+  dataset_id: string;
+  n_clusters: number;
+  auto_k_used: boolean;
+  k_scan: ClusterKScanItem[];
+  row_count: number;
+  sampled_for_scatter: boolean;
+  scatter_point_count: number;
+  feature_count: number;
+  numeric_features: string[];
+  categorical_features: string[];
+  silhouette_score: number | null;
+  inertia: number;
+  explained_variance_ratio: number[];
+  clusters: ClusterProfileItem[];
+  points: ClusterPointItem[];
+  warnings: string[];
+  random_seed: number;
+};
+
+export async function runDatasetClustering(
+  accessToken: string,
+  datasetId: string,
+  input: ClusteringRunRequestInput,
+): Promise<ClusteringRunResponse> {
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/clustering/run`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(response, `Failed to run clustering (HTTP ${response.status}).`);
+  }
+
+  return (await response.json()) as ClusteringRunResponse;
+}
+
+export async function exportClusteredCsv(
+  accessToken: string,
+  datasetId: string,
+  input: ClusteringRunRequestInput,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/clustering/export-csv`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "text/csv",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(response, `Failed to export clustered CSV (HTTP ${response.status}).`);
+  }
+
+  return {
+    blob: await response.blob(),
+    filename: parseContentDispositionFilename(
+      response.headers.get("Content-Disposition"),
+      `dataset_${datasetId}_clustered.csv`,
+    ),
+  };
+}
+
 export type TaskType = "classification" | "regression";
 
 export type TargetInspectResponse = {

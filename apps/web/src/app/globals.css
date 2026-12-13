@@ -15,3 +15,37 @@
     @apply bg-[#F5F2EB] text-[#1F1E1B] antialiased dark:bg-[#121212] dark:text-[#EDEDED];
   }
 }
+
+@layer utilities {
+  .zelphi-tab-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #d6d0c2 transparent;
+  }
+
+  html.dark .zelphi-tab-scroll {
+    scrollbar-color: #333333 transparent;
+  }
+
+  .zelphi-tab-scroll::-webkit-scrollbar {
+    height: 5px;
+  }
+
+  .zelphi-tab-scroll::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .zelphi-tab-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .zelphi-tab-scroll::-webkit-scrollbar-thumb {
+    background-color: #d6d0c2;
+    border-radius: 9999px;
+  }
+
+  html.dark .zelphi-tab-scroll::-webkit-scrollbar-thumb {
+    background-color: #333333;
+  }
+}

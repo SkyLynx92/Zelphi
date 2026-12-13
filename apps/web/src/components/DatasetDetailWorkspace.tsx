@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { useAuth } from "@/components/AuthProvider";
+import { DatasetClusteringPanel } from "@/components/DatasetClusteringPanel";
 import { DatasetEdaPanel } from "@/components/DatasetEdaPanel";
 import { DatasetModelLabPanel } from "@/components/DatasetModelLabPanel";
 import { DatasetPreprocessingPanel } from "@/components/DatasetPreprocessingPanel";
@@ -40,7 +41,14 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
   const [preview, setPreview] = useState<DatasetPreviewResponse | null>(null);
   const [offset, setOffset] = useState(0);
   const [activeTab, setActiveTab] = useState<
-    "preview" | "schema" | "profile" | "eda" | "preprocessing" | "model_lab" | "reports"
+    | "preview"
+    | "schema"
+    | "profile"
+    | "eda"
+    | "preprocessing"
+    | "clustering"
+    | "model_lab"
+    | "reports"
   >("preview");
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -206,102 +214,117 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
             </div>
           </dl>
 
-          <div
-            className="flex gap-2 overflow-x-auto border-b border-[#E4DFD3] dark:border-[#2A2A2A]"
-            role="tablist"
-            aria-label="Dataset views"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "preview"}
-              onClick={() => setActiveTab("preview")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "preview"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
+          <div className="zelphi-tab-scroll overflow-x-auto pb-2">
+            <div
+              className="flex min-w-max items-center gap-1 border-b border-[#E4DFD3] dark:border-[#2A2A2A]"
+              role="tablist"
+              aria-label="Dataset views"
             >
-              Data Preview
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "schema"}
-              onClick={() => setActiveTab("schema")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "schema"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              Schema &amp; Types ({columns.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "profile"}
-              onClick={() => setActiveTab("profile")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "profile"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              Data Profile
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "eda"}
-              onClick={() => setActiveTab("eda")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "eda"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              EDA Workspace
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "preprocessing"}
-              onClick={() => setActiveTab("preprocessing")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "preprocessing"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              Cleaning &amp; Preprocessing
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "model_lab"}
-              onClick={() => setActiveTab("model_lab")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "model_lab"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              Model Lab
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "reports"}
-              onClick={() => setActiveTab("reports")}
-              className={`whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${
-                activeTab === "reports"
-                  ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
-                  : "border-transparent text-[#5E5A50] hover:text-slate-700 dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              Reports
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "preview"}
+                onClick={() => setActiveTab("preview")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "preview"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Data Preview
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "schema"}
+                onClick={() => setActiveTab("schema")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "schema"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Schema &amp; Types ({columns.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "profile"}
+                onClick={() => setActiveTab("profile")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "profile"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Data Profile
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "eda"}
+                onClick={() => setActiveTab("eda")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "eda"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                EDA Workspace
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "preprocessing"}
+                onClick={() => setActiveTab("preprocessing")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "preprocessing"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Cleaning &amp; Preprocessing
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "clustering"}
+                onClick={() => setActiveTab("clustering")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "clustering"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Clustering
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "model_lab"}
+                onClick={() => setActiveTab("model_lab")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "model_lab"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Model Lab
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "reports"}
+                onClick={() => setActiveTab("reports")}
+                className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
+                  activeTab === "reports"
+                    ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
+                    : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Reports
+              </button>
+            </div>
           </div>
 
           {activeTab === "preview" ? (
@@ -450,6 +473,12 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
             <DatasetEdaPanel datasetId={datasetId} accessToken={accessToken} />
           ) : activeTab === "preprocessing" ? (
             <DatasetPreprocessingPanel
+              datasetId={datasetId}
+              accessToken={accessToken}
+              columns={columns}
+            />
+          ) : activeTab === "clustering" ? (
+            <DatasetClusteringPanel
               datasetId={datasetId}
               accessToken={accessToken}
               columns={columns}

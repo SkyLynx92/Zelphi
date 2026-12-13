@@ -653,3 +653,79 @@ class ReportListResponse(BaseModel):
     limit: int
     offset: int
     count: int
+
+
+class ClusteringRunRequest(BaseModel):
+    """Configuration payload to run on-demand MiniBatchKMeans + 2D SVD clustering."""
+
+    preprocessing_config_id: UUID | None = None
+    selected_features: list[str] | None = None
+    n_clusters: int = Field(default=3, ge=2, le=8)
+    auto_k: bool = False
+    numeric_scaling: Literal["standard", "minmax", "robust"] = "standard"
+    random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
+
+    @field_validator("selected_features")
+    @classmethod
+    def normalize_selected_features(cls, value: list[str] | None) -> list[str] | None:
+        """Trim and deduplicate selected feature column names while preserving order."""
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            item = raw.strip()
+            if item and item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        return cleaned or None
+
+
+class ClusterKScanItem(BaseModel):
+    """Inertia and sampled silhouette metric recorded for one k during auto-k scan."""
+
+    k: int
+    inertia: float
+    silhouette: float | None = None
+
+
+class ClusterProfileItem(BaseModel):
+    """Compact human-readable profile summary for a discovered cluster."""
+
+    cluster_id: int
+    label: str
+    count: int
+    percentage: float
+    numeric_means: dict[str, float | None]
+    categorical_modes: dict[str, str | None]
+
+
+class ClusterPointItem(BaseModel):
+    """Capped 2D TruncatedSVD scatter point labeled by assigned cluster."""
+
+    x: float
+    y: float
+    cluster_id: int
+    row_index: int
+
+
+class ClusteringRunResponse(BaseModel):
+    """Structured result for on-demand dataset clustering and 2D projection."""
+
+    dataset_id: UUID
+    n_clusters: int
+    auto_k_used: bool
+    k_scan: list[ClusterKScanItem]
+    row_count: int
+    sampled_for_scatter: bool
+    scatter_point_count: int
+    feature_count: int
+    numeric_features: list[str]
+    categorical_features: list[str]
+    silhouette_score: float | None = None
+    inertia: float
+    explained_variance_ratio: list[float]
+    clusters: list[ClusterProfileItem]
+    points: list[ClusterPointItem]
+    warnings: list[str]
+    random_seed: int

@@ -17,6 +17,7 @@ from services.api.app.config import Settings, get_settings
 from services.api.app.rate_limit import InMemorySlidingWindowRateLimiter, check_public_rate_limit
 from services.api.app.routes.analysis import router as analysis_router
 from services.api.app.routes.auth import router as auth_router
+from services.api.app.routes.clustering import router as clustering_router
 from services.api.app.routes.datasets import router as datasets_router
 from services.api.app.routes.experiments import router as experiments_router
 from services.api.app.routes.explanations import router as explanations_router
@@ -207,6 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(datasets_router)
     application.include_router(analysis_router)
     application.include_router(preprocessing_router)
+    application.include_router(clustering_router)
     application.include_router(experiments_router)
     application.include_router(explanations_router)
     application.include_router(reports_router)
