@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 let browserClient: SupabaseClient | null = null;
+let inFlightRefresh: Promise<string | null> | null = null;
 
 export function getSupabaseConfig(): { url: string; anonKey: string } {
   return {
@@ -57,6 +58,31 @@ export function getSupabaseBrowserClient(): SupabaseClient {
   return browserClient;
 }
 
+export async function refreshAccessToken(): Promise<string | null> {
+  if (!isSupabaseConfigured()) {
+    return null;
+  }
+  if (inFlightRefresh) {
+    return inFlightRefresh;
+  }
+  inFlightRefresh = (async () => {
+    try {
+      const client = getSupabaseBrowserClient();
+      const { data, error } = await client.auth.refreshSession();
+      if (error || !data.session?.access_token) {
+        return null;
+      }
+      return data.session.access_token;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+  return inFlightRefresh;
+}
+
 export function resetSupabaseBrowserClientForTest(): void {
   browserClient = null;
+  inFlightRefresh = null;
 }

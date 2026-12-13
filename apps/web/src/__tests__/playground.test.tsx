@@ -435,4 +435,70 @@ describe("PlaygroundWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Single Row" }));
     expect(screen.getByRole("heading", { name: "Feature Inputs" })).toBeInTheDocument();
   });
+
+  it("renders Use Model code snippets populated from schema defaults and copies cleanly", async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/experiments?")) {
+        return new Response(
+          JSON.stringify({ items: [SUCCEEDED_EXPERIMENTS[0]!], limit: 100, offset: 0, count: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/inference-schema")) {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-cls-1",
+            experiment_name: "Churn Classifier",
+            task_type: "classification",
+            target_column: "churn",
+            best_model_name: "logistic_regression",
+            features: [
+              { name: "tenure", kind: "numeric", default_value: 12, options: null },
+              { name: "plan", kind: "categorical", default_value: "pro", options: ["free", "pro"] },
+            ],
+            classes: ["no", "yes"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "Unexpected call" }), { status: 500 });
+    });
+
+    renderPlayground();
+    await screen.findByLabelText(/tenure/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Use Model" }));
+    expect(screen.getByRole("heading", { name: "Use Model in Code" })).toBeInTheDocument();
+
+    // cURL snippet pre-populated from schema.features defaults
+    expect(screen.getByText(/curl -X POST/i)).toBeInTheDocument();
+    expect(screen.getByText(/"tenure": 12/)).toBeInTheDocument();
+    expect(screen.getByText(/"plan": "pro"/)).toBeInTheDocument();
+
+    // Copy button triggers clipboard and shows Copied feedback
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    });
+    expect(writeTextMock.mock.calls[0]?.[0]).toContain("/api/v1/experiments/exp-cls-1/predict");
+
+    // Switch to Python (API)
+    fireEvent.click(screen.getByRole("button", { name: "Python (API)" }));
+    expect(screen.getByText(/import requests/i)).toBeInTheDocument();
+    expect(screen.getByText(/response\.raise_for_status\(\)/i)).toBeInTheDocument();
+
+    // Switch to Python (Local .joblib)
+    fireEvent.click(screen.getByRole("button", { name: "Python (Local .joblib)" }));
+    expect(screen.getByText(/joblib\.load\("best_model\.joblib"\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/pipeline\.predict\(sample\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/predict_proba\(sample\)/i)).toBeInTheDocument();
+  });
 });

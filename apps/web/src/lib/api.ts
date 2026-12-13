@@ -1,3 +1,5 @@
+import { isSupabaseConfigured, refreshAccessToken } from "@/lib/supabase";
+
 export interface HealthResponse {
   status: "ok";
   service: string;
@@ -106,6 +108,20 @@ export class ApiError extends Error {
   }
 }
 
+export const SERVER_WAKING_MESSAGE =
+  "Analysis server is waking up or temporarily unreachable. Please try again in a moment.";
+export const SESSION_EXPIRED_MESSAGE = "Session expired — please sign in again.";
+
+export function isTransientServerStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+let onAuthFailureHandler: ((message: string) => void) | null = null;
+
+export function setOnAuthFailureHandler(handler: ((message: string) => void) | null): void {
+  onAuthFailureHandler = handler;
+}
+
 export function getApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
   if (configured && configured.length > 0) {
@@ -114,16 +130,98 @@ export function getApiBaseUrl(): string {
   return "http://localhost:8000";
 }
 
+function mergeAuthHeaders(
+  headers: HeadersInit | undefined,
+  accessToken: string,
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  if (headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      merged[key] = value;
+    });
+  } else if (Array.isArray(headers)) {
+    for (const [key, value] of headers) {
+      merged[key] = value;
+    }
+  } else if (headers) {
+    Object.assign(merged, headers);
+  }
+  merged.Authorization = `Bearer ${accessToken}`;
+  return merged;
+}
+
+function isAbortLikeError(error: unknown, signal?: AbortSignal | null): boolean {
+  if (signal?.aborted) {
+    return true;
+  }
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+async function authorizedFetch(
+  url: string,
+  accessToken: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const runFetch = async (token: string): Promise<Response> => {
+    try {
+      return await fetch(url, {
+        ...init,
+        headers: mergeAuthHeaders(init.headers, token),
+      });
+    } catch (error) {
+      if (isAbortLikeError(error, init.signal)) {
+        throw error;
+      }
+      if (error instanceof TypeError) {
+        throw new ApiError(SERVER_WAKING_MESSAGE, 503, "SERVER_WAKING");
+      }
+      throw error;
+    }
+  };
+
+  const response = await runFetch(accessToken);
+  if (response.status !== 401 || init.signal?.aborted || !isSupabaseConfigured()) {
+    return response;
+  }
+
+  const freshToken = await refreshAccessToken();
+  if (!freshToken) {
+    onAuthFailureHandler?.(SESSION_EXPIRED_MESSAGE);
+    throw new ApiError(SESSION_EXPIRED_MESSAGE, 401, "SESSION_EXPIRED");
+  }
+
+  const retryResponse = await runFetch(freshToken);
+  if (retryResponse.status === 401) {
+    onAuthFailureHandler?.(SESSION_EXPIRED_MESSAGE);
+    throw new ApiError(SESSION_EXPIRED_MESSAGE, 401, "SESSION_EXPIRED");
+  }
+  return retryResponse;
+}
+
 async function parseError(response: Response, fallbackMessage: string): Promise<ApiError> {
   try {
     const body = (await response.json()) as ErrorEnvelopePayload;
+    if (body.message) {
+      return new ApiError(
+        body.message,
+        response.status,
+        body.code ?? `HTTP_${response.status}`,
+        body.request_id,
+      );
+    }
+    if (isTransientServerStatus(response.status)) {
+      return new ApiError(SERVER_WAKING_MESSAGE, response.status, "SERVER_WAKING", body.request_id);
+    }
     return new ApiError(
-      body.message ?? fallbackMessage,
+      fallbackMessage,
       response.status,
       body.code ?? `HTTP_${response.status}`,
       body.request_id,
     );
   } catch {
+    if (isTransientServerStatus(response.status)) {
+      return new ApiError(SERVER_WAKING_MESSAGE, response.status, "SERVER_WAKING");
+    }
     return new ApiError(fallbackMessage, response.status, `HTTP_${response.status}`);
   }
 }
@@ -138,7 +236,11 @@ export async function fetchApiHealth(signal?: AbortSignal): Promise<HealthRespon
   });
 
   if (!response.ok) {
-    throw new Error(`Health check failed with HTTP ${response.status}`);
+    throw new ApiError(
+      `Health check failed with HTTP ${response.status}`,
+      response.status,
+      `HTTP_${response.status}`,
+    );
   }
 
   const data = (await response.json()) as unknown;
@@ -171,11 +273,10 @@ export async function listProjects(
   }
   const query = params.toString();
   const url = `${getApiBaseUrl()}/api/v1/projects${query ? `?${query}` : ""}`;
-  const response = await fetch(url, {
+  const response = await authorizedFetch(url, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal: options?.signal,
@@ -192,12 +293,11 @@ export async function createProject(
   accessToken: string,
   input: ProjectCreateInput,
 ): Promise<Project> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects`, {
+  const response = await authorizedFetch(`${getApiBaseUrl()}/api/v1/projects`, accessToken, {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(input),
   });
@@ -214,15 +314,18 @@ export async function updateProject(
   projectId: string,
   input: ProjectUpdateInput,
 ): Promise<Project> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}`, {
-    method: "PATCH",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}`,
+    accessToken,
+    {
+      method: "PATCH",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
     },
-    body: JSON.stringify(input),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to update project (HTTP ${response.status}).`);
@@ -236,15 +339,18 @@ export async function getProject(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<Project> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load project (HTTP ${response.status}).`);
@@ -254,13 +360,16 @@ export async function getProject(
 }
 
 export async function deleteProject(accessToken: string, projectId: string): Promise<void> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}`, {
-    method: "DELETE",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}`,
+    accessToken,
+    {
+      method: "DELETE",
+      headers: {
+        Accept: "application/json",
+      },
     },
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to delete project (HTTP ${response.status}).`);
@@ -275,14 +384,17 @@ export async function uploadDataset(
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}/datasets`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}/datasets`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+      },
+      body: formData,
     },
-    body: formData,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to upload dataset (HTTP ${response.status}).`);
@@ -305,11 +417,10 @@ export async function listProjectDatasets(
   }
   const query = params.toString();
   const url = `${getApiBaseUrl()}/api/v1/projects/${projectId}/datasets${query ? `?${query}` : ""}`;
-  const response = await fetch(url, {
+  const response = await authorizedFetch(url, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal: options?.signal,
@@ -338,11 +449,10 @@ export async function listDatasets(
   }
   const query = params.toString();
   const url = `${getApiBaseUrl()}/api/v1/datasets${query ? `?${query}` : ""}`;
-  const response = await fetch(url, {
+  const response = await authorizedFetch(url, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal: options?.signal,
@@ -360,15 +470,18 @@ export async function getDataset(
   datasetId: string,
   signal?: AbortSignal,
 ): Promise<Dataset> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load dataset (HTTP ${response.status}).`);
@@ -391,11 +504,10 @@ export async function getDatasetPreview(
   }
   const query = params.toString();
   const url = `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preview${query ? `?${query}` : ""}`;
-  const response = await fetch(url, {
+  const response = await authorizedFetch(url, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal: options?.signal,
@@ -413,15 +525,18 @@ export async function updateDatasetSchema(
   datasetId: string,
   overrides: Record<string, SemanticDataType | null>,
 ): Promise<Dataset> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/schema`, {
-    method: "PATCH",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/schema`,
+    accessToken,
+    {
+      method: "PATCH",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ overrides }),
     },
-    body: JSON.stringify({ overrides }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to update schema (HTTP ${response.status}).`);
@@ -580,15 +695,18 @@ export async function startDatasetProfile(
   datasetId: string,
   iqrMultiplier = 1.5,
 ): Promise<AnalysisJob> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/profile`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/profile`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ iqr_multiplier: iqrMultiplier }),
     },
-    body: JSON.stringify({ iqr_multiplier: iqrMultiplier }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to start profiling (HTTP ${response.status}).`);
@@ -602,15 +720,18 @@ export async function getDatasetProfile(
   datasetId: string,
   signal?: AbortSignal,
 ): Promise<DatasetProfileResult> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/profile`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/profile`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load profile (HTTP ${response.status}).`);
@@ -624,18 +745,21 @@ export async function startDatasetEda(
   datasetId: string,
   options?: { selectedX?: string; selectedY?: string },
 ): Promise<AnalysisJob> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/eda`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/eda`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        selected_x: options?.selectedX ?? null,
+        selected_y: options?.selectedY ?? null,
+      }),
     },
-    body: JSON.stringify({
-      selected_x: options?.selectedX ?? null,
-      selected_y: options?.selectedY ?? null,
-    }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to start EDA (HTTP ${response.status}).`);
@@ -649,15 +773,18 @@ export async function getDatasetEda(
   datasetId: string,
   signal?: AbortSignal,
 ): Promise<DatasetEdaResult> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/eda`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/eda`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load EDA results (HTTP ${response.status}).`);
@@ -671,11 +798,10 @@ export async function getAnalysisJob(
   jobId: string,
   signal?: AbortSignal,
 ): Promise<AnalysisJob> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/jobs/${jobId}`, {
+  const response = await authorizedFetch(`${getApiBaseUrl()}/api/v1/jobs/${jobId}`, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal,
@@ -777,14 +903,14 @@ export async function previewPreprocessing(
   config: PreprocessingConfig,
   previewLimit = 25,
 ): Promise<PreprocessingPreviewResponse> {
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing/preview`,
+    accessToken,
     {
       method: "POST",
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({ config, preview_limit: previewLimit }),
     },
@@ -802,15 +928,18 @@ export async function listPreprocessingConfigs(
   datasetId: string,
   signal?: AbortSignal,
 ): Promise<PreprocessingConfigListResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(
@@ -827,19 +956,22 @@ export async function createPreprocessingConfig(
   datasetId: string,
   payload: { name: string; config: PreprocessingConfig; is_default?: boolean },
 ): Promise<PreprocessingConfigRecord> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: payload.name,
+        config: payload.config,
+        is_default: payload.is_default ?? false,
+      }),
     },
-    body: JSON.stringify({
-      name: payload.name,
-      config: payload.config,
-      is_default: payload.is_default ?? false,
-    }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(
@@ -856,15 +988,18 @@ export async function updatePreprocessingConfig(
   configId: string,
   payload: { name?: string; config?: PreprocessingConfig; is_default?: boolean },
 ): Promise<PreprocessingConfigRecord> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/preprocessing/${configId}`, {
-    method: "PATCH",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/preprocessing/${configId}`,
+    accessToken,
+    {
+      method: "PATCH",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(
@@ -880,13 +1015,16 @@ export async function deletePreprocessingConfig(
   accessToken: string,
   configId: string,
 ): Promise<void> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/preprocessing/${configId}`, {
-    method: "DELETE",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/preprocessing/${configId}`,
+    accessToken,
+    {
+      method: "DELETE",
+      headers: {
+        Accept: "application/json",
+      },
     },
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(
@@ -914,13 +1052,13 @@ export async function exportCleanedDatasetCsv(
   datasetId: string,
   configId: string,
 ): Promise<{ blob: Blob; filename: string }> {
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing/${configId}/export-csv`,
+    accessToken,
     {
       method: "GET",
       headers: {
         Accept: "text/csv",
-        Authorization: `Bearer ${accessToken}`,
       },
       cache: "no-store",
     },
@@ -947,14 +1085,14 @@ export async function exportCleanedDatasetCsvFromConfig(
   datasetId: string,
   config: PreprocessingConfig,
 ): Promise<{ blob: Blob; filename: string }> {
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/preprocessing/export-csv`,
+    accessToken,
     {
       method: "POST",
       headers: {
         Accept: "text/csv",
         "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify(config),
     },
@@ -1135,15 +1273,18 @@ export async function inspectDatasetTarget(
   datasetId: string,
   targetColumn: string,
 ): Promise<TargetInspectResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/target-inspect`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/target-inspect`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ target_column: targetColumn }),
     },
-    body: JSON.stringify({ target_column: targetColumn }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to inspect target column (HTTP ${response.status}).`);
@@ -1168,15 +1309,18 @@ export async function createExperiment(
     preprocessing?: PreprocessingConfig | null;
   },
 ): Promise<ExperimentRecord> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/experiments`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/experiments`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to start training experiment (HTTP ${response.status}).`);
@@ -1218,11 +1362,10 @@ export async function listExperiments(
   }
   const query = params.toString();
   const url = `${getApiBaseUrl()}/api/v1/experiments${query ? `?${query}` : ""}`;
-  const response = await fetch(url, {
+  const response = await authorizedFetch(url, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal: options?.signal,
@@ -1240,15 +1383,18 @@ export async function listDatasetExperiments(
   datasetId: string,
   signal?: AbortSignal,
 ): Promise<ExperimentListResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/experiments`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/experiments`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load experiments (HTTP ${response.status}).`);
@@ -1262,15 +1408,18 @@ export async function listProjectExperiments(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<ExperimentListResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}/experiments`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}/experiments`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(
@@ -1287,15 +1436,18 @@ export async function getExperiment(
   experimentId: string,
   signal?: AbortSignal,
 ): Promise<ExperimentRecord> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/experiments/${experimentId}`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load experiment (HTTP ${response.status}).`);
@@ -1308,15 +1460,18 @@ export async function compareExperiments(
   accessToken: string,
   experimentIds: string[],
 ): Promise<ExperimentCompareResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/experiments/compare`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/experiments/compare`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ experiment_ids: experimentIds }),
     },
-    body: JSON.stringify({ experiment_ids: experimentIds }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to compare experiments (HTTP ${response.status}).`);
@@ -1326,13 +1481,16 @@ export async function compareExperiments(
 }
 
 export async function deleteExperiment(accessToken: string, experimentId: string): Promise<void> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/experiments/${experimentId}`, {
-    method: "DELETE",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}`,
+    accessToken,
+    {
+      method: "DELETE",
+      headers: {
+        Accept: "application/json",
+      },
     },
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to delete experiment (HTTP ${response.status}).`);
@@ -1379,13 +1537,13 @@ export async function getExperimentInferenceSchema(
   experimentId: string,
   signal?: AbortSignal,
 ): Promise<InferenceSchemaResponse> {
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/inference-schema`,
+    accessToken,
     {
       method: "GET",
       headers: {
         Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
       },
       cache: "no-store",
       signal,
@@ -1407,15 +1565,18 @@ export async function predictWithExperiment(
   experimentId: string,
   inputs: Record<string, string | number | null>,
 ): Promise<PredictResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ inputs }),
     },
-    body: JSON.stringify({ inputs }),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to run prediction (HTTP ${response.status}).`);
@@ -1432,13 +1593,13 @@ export async function predictBatchWithExperiment(
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict-batch`,
+    accessToken,
     {
       method: "POST",
       headers: {
         Accept: "text/csv",
-        Authorization: `Bearer ${accessToken}`,
       },
       body: formData,
     },
@@ -1535,15 +1696,18 @@ export async function explainDataset(
   datasetId: string,
   input: ExplanationRequestInput,
 ): Promise<ExplanationResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/datasets/${datasetId}/explanations`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/explanations`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
     },
-    body: JSON.stringify(input),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to generate explanation (HTTP ${response.status}).`);
@@ -1557,15 +1721,18 @@ export async function createProjectReport(
   projectId: string,
   input: ReportCreateInput,
 ): Promise<ReportRecord> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}/reports`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}/reports`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
     },
-    body: JSON.stringify(input),
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to generate report (HTTP ${response.status}).`);
@@ -1578,11 +1745,10 @@ export async function listReports(
   accessToken: string,
   signal?: AbortSignal,
 ): Promise<ReportListResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/reports`, {
+  const response = await authorizedFetch(`${getApiBaseUrl()}/api/v1/reports`, accessToken, {
     method: "GET",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
     cache: "no-store",
     signal,
@@ -1600,15 +1766,18 @@ export async function listProjectReports(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<ReportListResponse> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/projects/${projectId}/reports`, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/projects/${projectId}/reports`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load project reports (HTTP ${response.status}).`);
@@ -1622,15 +1791,18 @@ export async function previewReportPdf(
   reportId: string,
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/reports/${reportId}/preview`, {
-    method: "GET",
-    headers: {
-      Accept: "application/pdf",
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/reports/${reportId}/preview`,
+    accessToken,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/pdf",
+      },
+      cache: "no-store",
+      signal,
     },
-    cache: "no-store",
-    signal,
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to load PDF preview (HTTP ${response.status}).`);
@@ -1650,12 +1822,13 @@ export async function previewReportPdf(
 }
 
 export async function downloadReportPdf(accessToken: string, reportId: string): Promise<Blob> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/reports/${reportId}/download`, {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/reports/${reportId}/download`,
+    accessToken,
+    {
+      method: "GET",
     },
-  });
+  );
 
   if (!response.ok) {
     throw await parseError(response, `Failed to download PDF report (HTTP ${response.status}).`);
@@ -1665,11 +1838,10 @@ export async function downloadReportPdf(accessToken: string, reportId: string): 
 }
 
 export async function deleteReport(accessToken: string, reportId: string): Promise<void> {
-  const response = await fetch(`${getApiBaseUrl()}/api/v1/reports/${reportId}`, {
+  const response = await authorizedFetch(`${getApiBaseUrl()}/api/v1/reports/${reportId}`, accessToken, {
     method: "DELETE",
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${accessToken}`,
     },
   });
 
@@ -1685,13 +1857,11 @@ export async function exportDatasetAnalysis(
   section: "profile" | "eda" | "all",
 ): Promise<Blob> {
   const params = new URLSearchParams({ format, section });
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/exports/analysis?${params.toString()}`,
+    accessToken,
     {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
     },
   );
 
@@ -1708,13 +1878,11 @@ export async function exportExperimentMetrics(
   format: "json" | "csv",
 ): Promise<Blob> {
   const params = new URLSearchParams({ format });
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/exports/metrics?${params.toString()}`,
+    accessToken,
     {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
     },
   );
 
@@ -1733,13 +1901,11 @@ export async function exportExperimentModel(
   const params = new URLSearchParams({
     acknowledge_security_warning: acknowledgeSecurityWarning ? "true" : "false",
   });
-  const response = await fetch(
+  const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/exports/model?${params.toString()}`,
+    accessToken,
     {
       method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
     },
   );
 

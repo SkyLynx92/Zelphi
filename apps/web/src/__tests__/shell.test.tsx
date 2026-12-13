@@ -1,5 +1,5 @@
 import type { User } from "@supabase/supabase-js";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import HomePage from "@/app/page";
@@ -15,6 +15,7 @@ const MOCK_USER = {
 
 describe("Zelphi shell", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
@@ -48,7 +49,7 @@ describe("Zelphi shell", () => {
       expect(nav).toHaveTextContent(label);
     }
     expect(nav).not.toHaveTextContent("M5");
-    expect(screen.getByText("v1.0.0")).toBeInTheDocument();
+    expect(screen.getByText("v1.1.0")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
     expect(screen.getByRole("link", { name: "Datasets" })).toHaveAttribute("href", "/datasets");
     expect(screen.getByRole("link", { name: "Experiments" })).toHaveAttribute(
@@ -306,5 +307,77 @@ describe("Zelphi shell", () => {
     }
     expect(screen.getByRole("heading", { name: /Reports & Exports/i })).toBeInTheDocument();
     expect(screen.queryByText(/DataForge/i)).not.toBeInTheDocument();
+  });
+
+  it("shows waking status during Render cold starts and recovers to Connected", async () => {
+    vi.useFakeTimers();
+    let resolveSlowFirstCheck: ((value: Response) => void) | null = null;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSlowFirstCheck = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: "ok",
+            service: "Zelphi API",
+            version: "1.1.0",
+            environment: "production",
+            timestamp: "2026-12-13T10:00:00Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(<ApiStatusCard />);
+    expect(screen.getByText("Connecting...")).toBeInTheDocument();
+
+    // After 3s without response, enters warm amber waking state
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_100);
+    });
+    expect(screen.getByText("Waking up...")).toBeInTheDocument();
+    expect(screen.getByText("Waking up analysis server...")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Waking..." })).toBeEnabled();
+
+    // First attempt fails with transient 503, schedules 4.5s backoff retry and recovers
+    await act(async () => {
+      resolveSlowFirstCheck?.(new Response("Bad Gateway", { status: 503 }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Waking up...")).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_600);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.queryByText("Waking up analysis server...")).not.toBeInTheDocument();
+  });
+
+  it("transitions from waking to Disconnected after exhausting the 75s cold-start window", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+
+    render(<ApiStatusCard />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Waking up...")).toBeInTheDocument();
+
+    // Exhaust 75s total wake window across 4.5s retry ticks
+    for (let step = 0; step < 18; step += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_500);
+      });
+    }
+
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
   });
 });

@@ -3,6 +3,7 @@
 import type { User } from "@supabase/supabase-js";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 
+import { setOnAuthFailureHandler } from "@/lib/api";
 import {
   getEmailConfirmRedirectUrl,
   getOAuthRedirectUrl,
@@ -22,6 +23,8 @@ export interface AuthContextValue {
   accessToken: string | null;
   loading: boolean;
   configured: boolean;
+  sessionMessage?: string | null;
+  clearSessionMessage?: () => void;
   signIn: (email: string, password: string) => Promise<AuthActionResult>;
   signUp: (email: string, password: string, displayName?: string) => Promise<AuthActionResult>;
   signInWithOAuth?: (provider: OAuthProvider) => Promise<AuthActionResult>;
@@ -36,6 +39,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(configured);
+  const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+
+  const clearSessionMessage = useCallback(() => {
+    setSessionMessage(null);
+  }, []);
+
+  useEffect(() => {
+    setOnAuthFailureHandler((message) => {
+      setUser(null);
+      setAccessToken(null);
+      setSessionMessage(message);
+    });
+    return () => {
+      setOnAuthFailureHandler(null);
+    };
+  }, []);
 
   useEffect(() => {
     if (!configured) {
@@ -55,7 +74,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const {
       data: { subscription },
-    } = client.auth.onAuthStateChange((_event, session) => {
+    } = client.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        setUser(null);
+        setAccessToken(null);
+        setLoading(false);
+        return;
+      }
+      if (event === "TOKEN_REFRESHED" || event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+        setUser(session?.user ?? null);
+        setAccessToken(session?.access_token ?? null);
+        if (session?.access_token) {
+          setSessionMessage(null);
+        }
+        setLoading(false);
+        return;
+      }
       setUser(session?.user ?? null);
       setAccessToken(session?.access_token ?? null);
       setLoading(false);
@@ -79,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setUser(data.session?.user ?? data.user ?? null);
       setAccessToken(data.session?.access_token ?? null);
+      setSessionMessage(null);
       return { error: null };
     },
     [configured],
@@ -105,6 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (data.session) {
         setUser(data.session.user);
         setAccessToken(data.session.access_token);
+        setSessionMessage(null);
         return { error: null, requiresEmailConfirmation: false };
       }
       return { error: null, requiresEmailConfirmation: true };
@@ -165,6 +201,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await client.auth.signOut();
     setUser(null);
     setAccessToken(null);
+    setSessionMessage(null);
   }, [configured]);
 
   return (
@@ -174,6 +211,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         accessToken,
         loading,
         configured,
+        sessionMessage,
+        clearSessionMessage,
         signIn,
         signUp,
         signInWithOAuth,

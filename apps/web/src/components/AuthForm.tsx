@@ -15,6 +15,8 @@ export function AuthForm() {
     user,
     loading,
     configured,
+    sessionMessage,
+    clearSessionMessage,
     signIn,
     signUp,
     signInWithOAuth,
@@ -102,6 +104,7 @@ export function AuthForm() {
     setErrorMessage(null);
     setInfoMessage(null);
     setPendingConfirmationEmail(null);
+    clearSessionMessage?.();
 
     const trimmedEmail = email.trim();
     if (!trimmedEmail) {
@@ -380,12 +383,12 @@ export function AuthForm() {
           />
         </div>
 
-        {errorMessage ? (
+        {errorMessage || sessionMessage ? (
           <p
             role="alert"
             className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200"
           >
-            {errorMessage}
+            {errorMessage ?? sessionMessage}
           </p>
         ) : null}
 
