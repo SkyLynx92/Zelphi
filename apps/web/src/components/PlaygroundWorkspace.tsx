@@ -2,19 +2,174 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { useAuth } from "@/components/AuthProvider";
 import {
   formatModelName,
   getExperimentInferenceSchema,
   listExperiments,
+  predictBatchWithExperiment,
   predictWithExperiment,
   type ExperimentRecord,
   type InferenceFeatureSchema,
   type InferenceSchemaResponse,
   type PredictResponse,
 } from "@/lib/api";
+
+const MAX_BATCH_FILE_BYTES = 5 * 1024 * 1024;
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const text = String(value);
+  if (/[",\n\r]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+  return text;
+}
+
+function buildSampleInputCsv(features: InferenceFeatureSchema[]): string {
+  const header = features.map((feat) => escapeCsvCell(feat.name)).join(",");
+  const row = features.map((feat) => escapeCsvCell(feat.default_value)).join(",");
+  return `${header}\n${row}\n`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") {
+    return await blob.text();
+  }
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read CSV blob."));
+    reader.readAsText(blob);
+  });
+}
+
+type BatchPredictionResult = {
+  blob: Blob;
+  filename: string;
+  totalRows: number;
+  headers: string[];
+  previewRows: string[][];
+};
+
+function parseCsvPreview(
+  csvText: string,
+  maxPreviewRows = 20,
+): { headers: string[]; previewRows: string[][]; totalRows: number } {
+  const normalized = csvText.replace(/^\uFEFF/, "");
+  if (!normalized.trim()) {
+    return { headers: [], previewRows: [], totalRows: 0 };
+  }
+
+  let headers: string[] = [];
+  const previewRows: string[][] = [];
+  let totalRows = 0;
+
+  let currentRow: string[] = [];
+  let currentField = "";
+  let inQuotes = false;
+  let hasRowContent = false;
+  let parsedHeader = false;
+  let collectingFields = true;
+
+  const finalizeRow = () => {
+    if (!hasRowContent && currentRow.length === 0 && currentField === "") {
+      return;
+    }
+    if (collectingFields) {
+      currentRow.push(currentField);
+      if (!parsedHeader) {
+        headers = currentRow;
+        parsedHeader = true;
+      } else {
+        previewRows.push(currentRow);
+        totalRows += 1;
+        if (previewRows.length >= maxPreviewRows) {
+          collectingFields = false;
+        }
+      }
+    } else {
+      totalRows += 1;
+    }
+    currentRow = [];
+    currentField = "";
+    hasRowContent = false;
+  };
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          if (collectingFields) currentField += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else if (collectingFields) {
+        currentField += ch;
+      }
+      hasRowContent = true;
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+      hasRowContent = true;
+      continue;
+    }
+    if (ch === ",") {
+      if (collectingFields) {
+        currentRow.push(currentField);
+        currentField = "";
+      }
+      hasRowContent = true;
+      continue;
+    }
+    if (ch === "\r") {
+      if (normalized[i + 1] === "\n") {
+        i += 1;
+      }
+      finalizeRow();
+      continue;
+    }
+    if (ch === "\n") {
+      finalizeRow();
+      continue;
+    }
+    if (collectingFields) {
+      currentField += ch;
+    }
+    if (ch.trim() !== "") {
+      hasRowContent = true;
+    }
+  }
+
+  if (hasRowContent || currentRow.length > 0 || currentField !== "") {
+    finalizeRow();
+  }
+
+  return { headers, previewRows, totalRows };
+}
 
 function buildDefaultFormValues(features: InferenceFeatureSchema[]): Record<string, string> {
   const values: Record<string, string> = {};
@@ -42,6 +197,12 @@ export function PlaygroundWorkspace() {
   const [loadingSchema, setLoadingSchema] = useState(false);
   const [predicting, setPredicting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [mode, setMode] = useState<"single" | "batch">("single");
+  const [batchFile, setBatchFile] = useState<File | null>(null);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchResult, setBatchResult] = useState<BatchPredictionResult | null>(null);
 
   const loadSucceededExperiments = useCallback(
     async (signal?: AbortSignal) => {
@@ -100,6 +261,9 @@ export function PlaygroundWorkspace() {
     setLoadingSchema(true);
     setErrorMessage(null);
     setPrediction(null);
+    setBatchStatus(null);
+    setBatchError(null);
+    setBatchResult(null);
 
     void getExperimentInferenceSchema(accessToken, selectedExperimentId, controller.signal)
       .then((loaded) => {
@@ -161,6 +325,83 @@ export function PlaygroundWorkspace() {
     } finally {
       setPredicting(false);
     }
+  }
+
+  function handleDownloadSampleInputCsv() {
+    if (!schema || schema.features.length === 0) return;
+    const csvContent = buildSampleInputCsv(schema.features);
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
+    const safeTarget = schema.target_column.replaceAll(/[^A-Za-z0-9._-]+/g, "_") || "model";
+    triggerBlobDownload(blob, `${safeTarget}_sample_input.csv`);
+    setBatchStatus(`Downloaded sample template "${safeTarget}_sample_input.csv".`);
+    setBatchError(null);
+  }
+
+  function handleBatchFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const selected = event.target.files?.[0] ?? null;
+    event.target.value = "";
+    setBatchStatus(null);
+    setBatchError(null);
+    setBatchResult(null);
+    if (!selected) {
+      setBatchFile(null);
+      return;
+    }
+    if (!selected.name.toLowerCase().endsWith(".csv")) {
+      setBatchFile(null);
+      setBatchError("Only .csv files are supported for batch predictions.");
+      return;
+    }
+    if (selected.size === 0) {
+      setBatchFile(null);
+      setBatchError("Selected CSV file is empty.");
+      return;
+    }
+    if (selected.size > MAX_BATCH_FILE_BYTES) {
+      setBatchFile(null);
+      setBatchError("Batch CSV exceeds the 5 MB upload limit.");
+      return;
+    }
+    setBatchFile(selected);
+  }
+
+  async function handleRunBatchPredictions() {
+    if (!accessToken || !selectedExperimentId || !batchFile) return;
+    setBatchRunning(true);
+    setBatchError(null);
+    setBatchStatus(null);
+    setBatchResult(null);
+    try {
+      const { blob, filename } = await predictBatchWithExperiment(
+        accessToken,
+        selectedExperimentId,
+        batchFile,
+      );
+      const csvText = await readBlobText(blob);
+      const { headers, previewRows, totalRows } = parseCsvPreview(csvText, 20);
+      setBatchResult({
+        blob,
+        filename,
+        totalRows,
+        headers,
+        previewRows,
+      });
+      setBatchStatus(
+        `Scored ${totalRows.toLocaleString()} row${totalRows === 1 ? "" : "s"}. Preview ready below.`,
+      );
+    } catch (error) {
+      setBatchError(
+        error instanceof Error ? error.message : "Failed to score batch CSV predictions.",
+      );
+    } finally {
+      setBatchRunning(false);
+    }
+  }
+
+  function handleDownloadBatchResult() {
+    if (!batchResult) return;
+    triggerBlobDownload(batchResult.blob, batchResult.filename);
+    setBatchStatus(`Downloaded "${batchResult.filename}".`);
   }
 
   if (authLoading) {
@@ -307,6 +548,242 @@ export function PlaygroundWorkspace() {
             </div>
           </section>
 
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="group"
+              aria-label="Prediction mode"
+              className="inline-flex rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#2A2A2A] dark:bg-[#222222]"
+            >
+              <button
+                type="button"
+                aria-pressed={mode === "single"}
+                onClick={() => {
+                  setMode("single");
+                  setBatchResult(null);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  mode === "single"
+                    ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                    : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Single Row
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "batch"}
+                onClick={() => {
+                  setMode("batch");
+                  setBatchResult(null);
+                }}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  mode === "batch"
+                    ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                    : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Batch CSV
+              </button>
+            </div>
+          </div>
+
+          {mode === "batch" ? (
+            <>
+            <section
+              aria-label="Batch CSV predictions"
+              className="space-y-5 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DFD3] pb-4 dark:border-[#2A2A2A]">
+                <div>
+                  <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                    Batch CSV Predictions
+                  </h2>
+                  <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
+                    Upload up to 10,000 rows (.csv, max 5 MB). Original columns are preserved with
+                    predicted_{schema?.target_column ?? selectedExperiment?.target_column ?? "target"}{" "}
+                    appended.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!schema || schema.features.length === 0}
+                  onClick={handleDownloadSampleInputCsv}
+                  className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-xs font-medium text-[#1F1E1B] hover:bg-[#F0ECE3] disabled:opacity-50 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+                >
+                  Download Sample Input CSV
+                </button>
+              </div>
+
+              {schema ? (
+                <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-4 py-3 text-xs text-[#5E5A50] dark:border-[#2A2A2A] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                  <span className="font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
+                    Expected features ({schema.features.length}):
+                  </span>{" "}
+                  <span className="font-mono">
+                    {schema.features.map((f) => f.name).join(", ")}
+                  </span>
+                </div>
+              ) : null}
+
+              {batchError ? (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200"
+                >
+                  {batchError}
+                </p>
+              ) : null}
+
+              {batchStatus ? (
+                <p
+                  role="status"
+                  className="rounded-lg border border-emerald-200 bg-[#E6F4EC] px-3 py-2 text-sm text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/15 dark:text-[#3ECF8E]"
+                >
+                  {batchStatus}
+                </p>
+              ) : null}
+
+              <div className="rounded-xl border border-dashed border-[#D6D0C2] bg-[#F0ECE3]/50 p-5 dark:border-[#333333] dark:bg-[#1F1F1F]/60">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label
+                    htmlFor="batch-csv-input"
+                    className="inline-flex cursor-pointer items-center rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-xs font-medium text-[#1F1E1B] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+                  >
+                    {batchFile ? "Change CSV File" : "Choose CSV File"}
+                    <input
+                      id="batch-csv-input"
+                      type="file"
+                      accept=".csv,text/csv"
+                      aria-label="Upload CSV file for batch predictions"
+                      onChange={handleBatchFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {batchFile ? (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E5A50] dark:text-[#A1A1A1]">
+                      <span>
+                        Selected:{" "}
+                        <span className="font-mono font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
+                          {batchFile.name}
+                        </span>{" "}
+                        ({formatBytes(batchFile.size)})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBatchFile(null);
+                          setBatchError(null);
+                          setBatchStatus(null);
+                          setBatchResult(null);
+                        }}
+                        className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#5E5A50] hover:bg-[#E4DFD3] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:bg-[#2C2C2C] dark:hover:text-white"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-[#5E5A50] dark:text-[#898989]">
+                      No CSV file selected.
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
+                <button
+                  type="button"
+                  disabled={!batchFile || batchRunning || loadingSchema}
+                  onClick={() => void handleRunBatchPredictions()}
+                  className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-5 py-2 text-sm font-medium text-white hover:bg-[#004F2E] disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
+                >
+                  {batchRunning ? "Scoring CSV…" : "Run Batch Predictions"}
+                </button>
+              </div>
+            </section>
+
+            {batchResult ? (
+              <section
+                aria-label="Batch prediction results"
+                className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E4DFD3] pb-4 dark:border-[#2A2A2A]">
+                  <div>
+                    <h3 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Batch Prediction Results
+                    </h3>
+                    <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
+                      <span className="font-mono">{batchResult.filename}</span> ·{" "}
+                      {batchResult.totalRows.toLocaleString()} row
+                      {batchResult.totalRows === 1 ? "" : "s"} scored
+                      {batchResult.totalRows > batchResult.previewRows.length
+                        ? ` · Showing first ${batchResult.previewRows.length} rows`
+                        : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadBatchResult}
+                    className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-xs font-medium text-white hover:bg-[#004F2E] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
+                  >
+                    Download Predictions CSV
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                  <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                    <thead className="sticky top-0 bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]">
+                      <tr>
+                        {batchResult.headers.map((header) => {
+                          const isPredictionCol =
+                            header.startsWith("predicted_") || header === "prediction_confidence";
+                          return (
+                            <th
+                              key={header}
+                              className={`whitespace-nowrap px-3 py-2 font-mono text-[11px] font-semibold ${
+                                isPredictionCol
+                                  ? "bg-[#E6F4EC] text-[#006239] dark:bg-[#006239]/25 dark:text-[#3ECF8E]"
+                                  : ""
+                              }`}
+                            >
+                              {header}
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4DFD3] text-[#1F1E1B] dark:divide-[#2A2A2A] dark:text-[#EDEDED]">
+                      {batchResult.previewRows.map((row, rowIdx) => (
+                        <tr
+                          key={rowIdx}
+                          className="hover:bg-[#F0ECE3]/60 dark:hover:bg-[#1F1F1F]"
+                        >
+                          {batchResult.headers.map((header, colIdx) => {
+                            const isPredictionCol =
+                              header.startsWith("predicted_") ||
+                              header === "prediction_confidence";
+                            return (
+                              <td
+                                key={`${rowIdx}-${header}`}
+                                className={`whitespace-nowrap px-3 py-2 ${
+                                  isPredictionCol
+                                    ? "bg-[#E6F4EC]/50 font-mono font-medium text-[#006239] dark:bg-[#006239]/10 dark:text-[#3ECF8E]"
+                                    : ""
+                                }`}
+                              >
+                                {row[colIdx] ?? ""}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : null}
+            </>
+          ) : (
           <div className="grid gap-6 lg:grid-cols-12">
             <section
               aria-label="Feature inputs"
@@ -559,6 +1036,7 @@ export function PlaygroundWorkspace() {
               )}
             </section>
           </div>
+          )}
         </>
       )}
     </div>

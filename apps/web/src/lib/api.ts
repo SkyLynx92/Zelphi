@@ -1418,6 +1418,42 @@ export async function predictWithExperiment(
   return (await response.json()) as PredictResponse;
 }
 
+export async function predictBatchWithExperiment(
+  accessToken: string,
+  experimentId: string,
+  file: File,
+): Promise<{ blob: Blob; filename: string }> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await fetch(
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict-batch`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "text/csv",
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: formData,
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(
+      response,
+      `Failed to score batch CSV predictions (HTTP ${response.status}).`,
+    );
+  }
+
+  return {
+    blob: await response.blob(),
+    filename: parseContentDispositionFilename(
+      response.headers.get("Content-Disposition"),
+      `predictions_${experimentId}.csv`,
+    ),
+  };
+}
+
 export type ExplanationScope = "profile" | "eda" | "experiment" | "dataset_overview";
 export type ReportType = "full" | "profile_eda" | "experiment";
 

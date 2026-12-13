@@ -1,10 +1,14 @@
 """Protected API routes for target inspection, ML training experiments, and comparison."""
 
 import contextlib
+import gc
+import re
+from collections.abc import Iterator
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sklearn.pipeline import Pipeline
 
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
@@ -13,8 +17,10 @@ from ml.training.config import TaskType, TrainingConfig
 from ml.training.inference import (
     InferenceValidationError,
     extract_inference_schema,
+    iter_batch_prediction_csv_chunks,
     load_pipeline_from_bytes,
     run_single_prediction,
+    validate_batch_dataframe,
 )
 from ml.training.trainer import TrainingValidationError, inspect_target_column
 from services.api.app.auth import AuthenticatedUser, CurrentUser
@@ -373,6 +379,34 @@ def delete_experiment(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+_MAX_BATCH_UPLOAD_BYTES = 5 * 1024 * 1024
+_MAX_BATCH_ROWS = 10_000
+
+
+async def _read_bounded_csv_upload(upload: UploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await upload.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            limit_mb = max_bytes // (1024 * 1024)
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Uploaded CSV exceeds the maximum allowed size of {limit_mb} MB.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _sanitize_predictions_filename(raw_label: str) -> str:
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_label.strip()).strip("._") or "model"
+    return f"{safe_stem}_predictions.csv"
+
+
 def _load_owned_experiment_pipeline(
     user: AuthenticatedUser,
     experiment_id: UUID,
@@ -498,4 +532,73 @@ def predict_with_experiment(
         probabilities=probabilities,
         contributions=contributions,
         warnings=list(result["warnings"]),
+    )
+
+
+@router.post("/experiments/{experiment_id}/predict-batch")
+async def predict_batch_with_experiment(
+    experiment_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    experiment_repo: ExperimentRepo,
+    artifact_storage: ArtifactStorageDep,
+    file: Annotated[UploadFile, File(...)],
+) -> StreamingResponse:
+    """Score an uploaded CSV file in chunks and stream back predictions."""
+    enforce_user_rate_limit(request, user, bucket="compute")
+    experiment, pipeline = _load_owned_experiment_pipeline(
+        user, experiment_id, experiment_repo, artifact_storage
+    )
+
+    filename_raw = (file.filename or "").strip()
+    if not filename_raw.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only .csv files are supported for batch predictions.",
+        )
+
+    raw_bytes = await _read_bounded_csv_upload(file, _MAX_BATCH_UPLOAD_BYTES)
+    try:
+        df = load_dataset_dataframe(raw_bytes, "csv", max_bytes=_MAX_BATCH_UPLOAD_BYTES)
+    except DatasetValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    finally:
+        raw_bytes = b""
+
+    try:
+        validated_df = validate_batch_dataframe(pipeline, df, max_rows=_MAX_BATCH_ROWS)
+    except InferenceValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=exc.message,
+        ) from exc
+    finally:
+        df = None
+
+    download_name = _sanitize_predictions_filename(experiment.target_column or experiment.name)
+
+    def _stream_chunks(state_refs: list[Any]) -> Iterator[str]:
+        try:
+            frame = state_refs[0]
+            pipe = state_refs[1]
+            if frame is None or pipe is None:
+                return
+            yield from iter_batch_prediction_csv_chunks(
+                pipe,
+                experiment.task_type,
+                frame,
+                target_column=experiment.target_column,
+            )
+        finally:
+            state_refs[0] = None
+            state_refs[1] = None
+            gc.collect()
+
+    return StreamingResponse(
+        _stream_chunks([validated_df, pipeline]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
     )

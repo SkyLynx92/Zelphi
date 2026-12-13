@@ -1,5 +1,9 @@
 """API tests for interactive inference schema extraction and single-row prediction."""
 
+import io
+
+import pandas as pd
+
 from services.api.tests.test_experiments_api import _build_client, _upload_training_csv
 
 
@@ -172,3 +176,137 @@ def test_inference_schema_and_predict_classification_and_regression() -> None:
     assert isinstance(sgd_body["probabilities"], list)
     assert abs(sum(p["probability"] for p in sgd_body["probabilities"]) - 1.0) < 1e-4
     assert isinstance(sgd_body["contributions"], list)
+
+
+def test_batch_csv_prediction_streaming_and_security() -> None:
+    """Verify /predict-batch enforces auth, ownership, size/type limits, and streams CSV."""
+    client, headers_a, headers_b, _ = _build_client()
+    _, dataset_id = _upload_training_csv(client, headers_a)
+
+    cls_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Batch Churn Classifier",
+            "task_type": "classification",
+            "target_column": "churn",
+            "models": ["logistic_regression"],
+        },
+    )
+    assert cls_resp.status_code == 202
+    cls_id = cls_resp.json()["id"]
+
+    reg_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Batch Score Regressor",
+            "task_type": "regression",
+            "target_column": "score",
+            "models": ["ridge_regression"],
+        },
+    )
+    assert reg_resp.status_code == 202
+    reg_id = reg_resp.json()["id"]
+
+    sample_csv = b"customer_id,age,salary,city,score\n1,42,88000,NYC,40\n2,29,51000,LA,22\n"
+
+    # Unauthenticated -> 401
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/predict-batch",
+            files={"file": ("batch.csv", sample_csv, "text/csv")},
+        ).status_code
+        == 401
+    )
+
+    # Cross-user -> 404
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/predict-batch",
+            headers=headers_b,
+            files={"file": ("batch.csv", sample_csv, "text/csv")},
+        ).status_code
+        == 404
+    )
+
+    # Non-CSV -> 415
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/predict-batch",
+            headers=headers_a,
+            files={"file": ("batch.txt", sample_csv, "text/plain")},
+        ).status_code
+        == 415
+    )
+
+    # Oversized (> 5 MB) -> 413
+    oversized = b"age,salary\n" + (b"30,60000\n" * 600_000)
+    assert len(oversized) > 5 * 1024 * 1024
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/predict-batch",
+            headers=headers_a,
+            files={"file": ("too_big.csv", oversized, "text/csv")},
+        ).status_code
+        == 413
+    )
+
+    # Missing all expected features -> 422
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/predict-batch",
+            headers=headers_a,
+            files={"file": ("bad_cols.csv", b"foo,bar\n1,2\n3,4\n", "text/csv")},
+        ).status_code
+        == 422
+    )
+
+    # Exceeding 10,000 rows (while remaining under 5 MB) -> 422
+    too_many_rows = b"age,salary\n" + (b"30,60000\n" * 10_001)
+    assert len(too_many_rows) < 5 * 1024 * 1024
+    too_many_resp = client.post(
+        f"/api/v1/experiments/{cls_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("too_many_rows.csv", too_many_rows, "text/csv")},
+    )
+    assert too_many_resp.status_code == 422
+    assert "10,000" in too_many_resp.json()["message"]
+
+    # Valid classification batch CSV
+    cls_batch = client.post(
+        f"/api/v1/experiments/{cls_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("batch.csv", sample_csv, "text/csv")},
+    )
+    assert cls_batch.status_code == 200
+    assert cls_batch.headers["content-type"].startswith("text/csv")
+    assert (
+        cls_batch.headers["content-disposition"] == 'attachment; filename="churn_predictions.csv"'
+    )
+    cls_df = pd.read_csv(io.StringIO(cls_batch.text))
+    assert list(cls_df.columns) == [
+        "customer_id",
+        "age",
+        "salary",
+        "city",
+        "score",
+        "predicted_churn",
+        "prediction_confidence",
+    ]
+    assert len(cls_df) == 2
+
+    # Valid regression batch CSV
+    reg_csv = b"age,salary,city,churn\n30,60000,LA,no\n45,95000,NYC,yes\n"
+    reg_batch = client.post(
+        f"/api/v1/experiments/{reg_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("reg_batch.csv", reg_csv, "text/csv")},
+    )
+    assert reg_batch.status_code == 200
+    assert (
+        reg_batch.headers["content-disposition"] == 'attachment; filename="score_predictions.csv"'
+    )
+    reg_df = pd.read_csv(io.StringIO(reg_batch.text))
+    assert list(reg_df.columns) == ["age", "salary", "city", "churn", "predicted_score"]
+    assert len(reg_df) == 2

@@ -3,11 +3,14 @@
 from ml.training.config import CLASSIFICATION_MODELS, REGRESSION_MODELS, TaskType, TrainingConfig
 from ml.training.explainability import extract_feature_importances
 from ml.training.inference import (
+    MAX_BATCH_PREDICTION_ROWS,
     MAX_MODEL_ARTIFACT_BYTES,
     InferenceValidationError,
     extract_inference_schema,
+    iter_batch_prediction_csv_chunks,
     load_pipeline_from_bytes,
     run_single_prediction,
+    validate_batch_dataframe,
 )
 from ml.training.trainer import (
     TrainingValidationError,
@@ -18,6 +21,7 @@ from ml.training.trainer import (
 __all__ = [
     "CLASSIFICATION_MODELS",
     "InferenceValidationError",
+    "MAX_BATCH_PREDICTION_ROWS",
     "MAX_MODEL_ARTIFACT_BYTES",
     "REGRESSION_MODELS",
     "TaskType",
@@ -26,7 +30,9 @@ __all__ = [
     "extract_feature_importances",
     "extract_inference_schema",
     "inspect_target_column",
+    "iter_batch_prediction_csv_chunks",
     "load_pipeline_from_bytes",
     "run_single_prediction",
     "train_and_evaluate",
+    "validate_batch_dataframe",
 ]

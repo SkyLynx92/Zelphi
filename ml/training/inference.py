@@ -1,7 +1,8 @@
-"""Safe model-artifact loading, schema extraction, and single-row inference."""
+"""Safe model-artifact loading, schema extraction, and single-row / batch inference."""
 
 import io
 import math
+from collections.abc import Iterator
 from typing import Any
 
 import joblib
@@ -14,6 +15,8 @@ from ml.preprocessing.pipeline import _prepare_feature_frame
 from ml.training.explainability import extract_feature_importances
 
 MAX_MODEL_ARTIFACT_BYTES = 50 * 1024 * 1024
+MAX_BATCH_PREDICTION_ROWS = 10_000
+DEFAULT_BATCH_CHUNK_SIZE = 1_000
 _MAX_LOCAL_CONTRIBUTION_FEATURES = 40
 _TOP_LOCAL_CONTRIBUTIONS = 8
 
@@ -454,3 +457,80 @@ def run_single_prediction(
         "contributions": reg_contributions,
         "warnings": warnings,
     }
+
+
+def validate_batch_dataframe(
+    pipeline: Pipeline,
+    df: pd.DataFrame,
+    *,
+    max_rows: int = MAX_BATCH_PREDICTION_ROWS,
+) -> pd.DataFrame:
+    """Validate batch CSV rows/columns against expected pipeline features before scoring."""
+    numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
+    if len(df) == 0:
+        raise InferenceValidationError(
+            "EMPTY_BATCH",
+            "Uploaded CSV contains no data rows to score.",
+        )
+    if len(df) > max_rows:
+        raise InferenceValidationError(
+            "BATCH_TOO_LARGE",
+            f"Batch CSV exceeds the maximum limit of {max_rows:,} rows.",
+        )
+
+    normalized = df.copy(deep=False)
+    normalized.columns = [str(col).strip() for col in normalized.columns]
+    expected_set = {*numeric_features, *categorical_features}
+    if not any(col in expected_set for col in normalized.columns):
+        raise InferenceValidationError(
+            "MISSING_FEATURES",
+            "Uploaded CSV does not contain any expected model feature columns.",
+        )
+    return normalized
+
+
+def iter_batch_prediction_csv_chunks(
+    pipeline: Pipeline,
+    task_type: str,
+    df: pd.DataFrame,
+    *,
+    target_column: str,
+    chunk_size: int = DEFAULT_BATCH_CHUNK_SIZE,
+) -> Iterator[str]:
+    """Score a validated DataFrame in bounded chunks and yield CSV text slices."""
+    numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
+    expected_cols = [*numeric_features, *categorical_features]
+    pred_col = f"predicted_{target_column}"
+    step = max(1, chunk_size)
+
+    for start in range(0, len(df), step):
+        orig_chunk = df.iloc[start : start + step].copy()
+        aligned_data = {
+            col: (
+                orig_chunk[col]
+                if col in orig_chunk.columns
+                else pd.Series(np.nan, index=orig_chunk.index)
+            )
+            for col in expected_cols
+        }
+        aligned_df = pd.DataFrame(aligned_data, index=orig_chunk.index)
+        x_chunk = _prepare_feature_frame(aligned_df, numeric_features, categorical_features)
+
+        try:
+            preds = pipeline.predict(x_chunk)
+        except Exception as exc:
+            raise InferenceValidationError(
+                "PREDICTION_FAILED",
+                "Model batch prediction failed for rows in the uploaded CSV.",
+            ) from exc
+
+        if task_type == "classification":
+            orig_chunk[pred_col] = [str(val) for val in preds]
+            if hasattr(pipeline, "predict_proba"):
+                proba = np.asarray(pipeline.predict_proba(x_chunk), dtype=float)
+                if proba.ndim == 2 and proba.shape[0] == len(orig_chunk) and proba.shape[1] > 0:
+                    orig_chunk["prediction_confidence"] = np.round(np.max(proba, axis=1), 6)
+        else:
+            orig_chunk[pred_col] = np.round(np.asarray(preds, dtype=float), 6)
+
+        yield orig_chunk.to_csv(index=False, header=(start == 0))

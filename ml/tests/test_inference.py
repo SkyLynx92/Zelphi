@@ -12,9 +12,11 @@ from ml.training import (
     InferenceValidationError,
     TrainingConfig,
     extract_inference_schema,
+    iter_batch_prediction_csv_chunks,
     load_pipeline_from_bytes,
     run_single_prediction,
     train_and_evaluate,
+    validate_batch_dataframe,
 )
 
 
@@ -224,3 +226,81 @@ def test_sgd_classifier_probabilities_and_local_drivers() -> None:
     assert abs(sum(p["probability"] for p in probs) - 1.0) < 1e-4
     assert isinstance(pred["contributions"], list)
     assert len(pred["contributions"]) >= 1
+
+
+def test_batch_csv_predictions_classification_regression_and_validation() -> None:
+    """Verify chunked batch CSV predictions preserve columns and enforce row/feature guards."""
+    cls_cfg = TrainingConfig(
+        task_type="classification",
+        target_column="purchased",
+        models=["logistic_regression"],
+    )
+    _, cls_bytes = train_and_evaluate(_classification_df(), cls_cfg)
+    cls_pipe = load_pipeline_from_bytes(cls_bytes)
+
+    # Valid batch with missing optional feature ('city') and whitespace header (' x1 ') + extra id
+    batch_cls_df = pd.DataFrame(
+        {"row_id": [101, 102, 103], " x1 ": [2.0, -2.0, 0.5], "x2": [3.0, -3.0, 0.1]}
+    )
+    validated_cls = validate_batch_dataframe(cls_pipe, batch_cls_df)
+    chunks = list(
+        iter_batch_prediction_csv_chunks(
+            cls_pipe,
+            "classification",
+            validated_cls,
+            target_column="purchased",
+            chunk_size=2,
+        )
+    )
+    assert len(chunks) == 2
+    scored_cls = pd.read_csv(io.StringIO("".join(chunks)))
+    assert list(scored_cls.columns) == [
+        "row_id",
+        "x1",
+        "x2",
+        "predicted_purchased",
+        "prediction_confidence",
+    ]
+    assert len(scored_cls) == 3
+    assert set(scored_cls["predicted_purchased"]).issubset({"yes", "no"})
+    assert bool(
+        (
+            (scored_cls["prediction_confidence"] >= 0.0)
+            & (scored_cls["prediction_confidence"] <= 1.0)
+        ).all()
+    )
+
+    # Regression batch CSV should not append prediction_confidence
+    reg_cfg = TrainingConfig(
+        task_type="regression",
+        target_column="price",
+        models=["ridge_regression"],
+    )
+    _, reg_bytes = train_and_evaluate(_regression_df(), reg_cfg)
+    reg_pipe = load_pipeline_from_bytes(reg_bytes)
+    batch_reg_df = pd.DataFrame({"x1": [5.0, 12.0], "x2": [1.0, 2.0], "group": ["A", "B"]})
+    validated_reg = validate_batch_dataframe(reg_pipe, batch_reg_df)
+    reg_csv = "".join(
+        iter_batch_prediction_csv_chunks(
+            reg_pipe,
+            "regression",
+            validated_reg,
+            target_column="price",
+            chunk_size=1,
+        )
+    )
+    scored_reg = pd.read_csv(io.StringIO(reg_csv))
+    assert list(scored_reg.columns) == ["x1", "x2", "group", "predicted_price"]
+    assert "prediction_confidence" not in scored_reg.columns
+    assert np.isfinite(scored_reg["predicted_price"]).all()
+
+    # Rejection guards: empty, > max_rows, missing all expected features
+    with pytest.raises(InferenceValidationError, match="no data rows"):
+        validate_batch_dataframe(cls_pipe, pd.DataFrame(columns=["x1", "x2"]))
+
+    too_big = pd.DataFrame({"x1": np.ones(10_001), "x2": np.ones(10_001)})
+    with pytest.raises(InferenceValidationError, match="10,000"):
+        validate_batch_dataframe(cls_pipe, too_big)
+
+    with pytest.raises(InferenceValidationError, match="expected model feature"):
+        validate_batch_dataframe(cls_pipe, pd.DataFrame({"unrelated": [1, 2, 3]}))

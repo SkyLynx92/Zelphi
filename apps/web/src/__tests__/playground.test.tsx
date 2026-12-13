@@ -314,4 +314,125 @@ describe("PlaygroundWorkspace", () => {
     expect(within(resultSection).getByText("Top Prediction Drivers")).toBeInTheDocument();
     expect(within(resultSection).getByText("+1250.25")).toBeInTheDocument();
   });
+
+  it("supports Batch CSV mode, sample template download, validation, scoring, and error display", async () => {
+    const createObjectUrlSpy = vi.fn(() => "blob:zelphi-batch-csv");
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      writable: true,
+      value: createObjectUrlSpy,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      writable: true,
+      value: revokeObjectUrlSpy,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/experiments?")) {
+        return new Response(
+          JSON.stringify({ items: SUCCEEDED_EXPERIMENTS, limit: 100, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/inference-schema")) {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-cls-1",
+            experiment_name: "Churn Classifier",
+            task_type: "classification",
+            target_column: "churn",
+            best_model_name: "logistic_regression",
+            features: [
+              { name: "tenure", kind: "numeric", default_value: 12.5, options: null },
+              { name: "plan", kind: "categorical", default_value: "pro", options: ["free", "pro"] },
+            ],
+            classes: ["no", "yes"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url.endsWith("/api/v1/experiments/exp-cls-1/predict-batch") &&
+        init?.method === "POST"
+      ) {
+        if (fetchSpy.mock.calls.filter(([u]) => String(u).includes("predict-batch")).length === 1) {
+          return new Response("tenure,plan,predicted_churn,prediction_confidence\n24,pro,yes,0.91\n", {
+            status: 200,
+            headers: {
+              "Content-Type": "text/csv; charset=utf-8",
+              "Content-Disposition": 'attachment; filename="churn_predictions.csv"',
+            },
+          });
+        }
+        return new Response(
+          JSON.stringify({ message: "Uploaded CSV does not contain any expected model feature columns." }),
+          { status: 422, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "Unexpected call" }), { status: 500 });
+    });
+
+    renderPlayground();
+
+    await screen.findByLabelText(/tenure/i);
+    fireEvent.click(screen.getByRole("button", { name: "Batch CSV" }));
+    expect(screen.getByRole("heading", { name: "Batch CSV Predictions" })).toBeInTheDocument();
+    expect(screen.getByText(/Upload up to 10,000 rows/i)).toBeInTheDocument();
+    expect(screen.getByText("No CSV file selected.")).toBeInTheDocument();
+
+    // 1. Client-side sample template download
+    fireEvent.click(screen.getByRole("button", { name: "Download Sample Input CSV" }));
+    await screen.findByText('Downloaded sample template "churn_sample_input.csv".');
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:zelphi-batch-csv");
+
+    const fileInput = screen.getByLabelText("Upload CSV file for batch predictions");
+
+    // 2. Reject non-CSV extension client-side
+    const txtFile = new File(["tenure,plan\n24,pro\n"], "bad.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [txtFile] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Only .csv files are supported for batch predictions.",
+    );
+
+    // 3. Reject > 5 MB file client-side
+    const bigFile = new File(["x"], "huge.csv", { type: "text/csv" });
+    Object.defineProperty(bigFile, "size", { value: 6 * 1024 * 1024 });
+    fireEvent.change(fileInput, { target: { files: [bigFile] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Batch CSV exceeds the 5 MB upload limit.",
+    );
+
+    // 4. Upload valid CSV -> score & download
+    const validCsv = new File(["tenure,plan\n24,pro\n"], "inputs.csv", { type: "text/csv" });
+    fireEvent.change(fileInput, { target: { files: [validCsv] } });
+    expect(screen.getByText("inputs.csv")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Batch Predictions" }));
+    const resultsPanel = await screen.findByRole("region", { name: "Batch prediction results" });
+    expect(within(resultsPanel).getByText("Batch Prediction Results")).toBeInTheDocument();
+    expect(within(resultsPanel).getByText(/1 row scored/i)).toBeInTheDocument();
+    expect(within(resultsPanel).getByText("predicted_churn")).toBeInTheDocument();
+    expect(within(resultsPanel).getByText("prediction_confidence")).toBeInTheDocument();
+    expect(within(resultsPanel).getByText("0.91")).toBeInTheDocument();
+    // No auto-download on completion (still 1 click from sample template download)
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(resultsPanel).getByRole("button", { name: "Download Predictions CSV" }));
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('Downloaded "churn_predictions.csv".')).toBeInTheDocument();
+
+    // 5. Server validation error surfaces in role="alert"
+    fireEvent.click(screen.getByRole("button", { name: "Run Batch Predictions" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Uploaded CSV does not contain any expected model feature columns.",
+    );
+
+    // 6. Toggle back to Single Row cleanly
+    fireEvent.click(screen.getByRole("button", { name: "Single Row" }));
+    expect(screen.getByRole("heading", { name: "Feature Inputs" })).toBeInTheDocument();
+  });
 });
