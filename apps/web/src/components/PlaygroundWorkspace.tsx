@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { useAuth } from "@/components/AuthProvider";
 import {
@@ -16,7 +16,6 @@ import {
   type InferenceSchemaResponse,
   type PredictResponse,
 } from "@/lib/api";
-import { buildModelSnippets, type ModelSnippetLanguage } from "@/lib/modelSnippets";
 
 const MAX_BATCH_FILE_BYTES = 5 * 1024 * 1024;
 
@@ -198,10 +197,7 @@ export function PlaygroundWorkspace() {
   const [loadingSchema, setLoadingSchema] = useState(false);
   const [predicting, setPredicting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [mode, setMode] = useState<"single" | "batch" | "code">("single");
-  const [snippetLang, setSnippetLang] = useState<ModelSnippetLanguage>("curl");
-  const [copiedSnippet, setCopiedSnippet] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const [mode, setMode] = useState<"single" | "batch">("single");
   const [batchFile, setBatchFile] = useState<File | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchStatus, setBatchStatus] = useState<string | null>(null);
@@ -295,52 +291,6 @@ export function PlaygroundWorkspace() {
     () => experiments.find((exp) => exp.id === selectedExperimentId) ?? null,
     [experiments, selectedExperimentId],
   );
-
-  useEffect(() => {
-    setCopiedSnippet(false);
-  }, [selectedExperimentId]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const snippets = useMemo(() => {
-    if (!selectedExperimentId) {
-      return null;
-    }
-    return buildModelSnippets({
-      experimentId: selectedExperimentId,
-      taskType: schema?.task_type ?? selectedExperiment?.task_type ?? "classification",
-      features: schema?.features ?? [],
-    });
-  }, [
-    schema?.features,
-    schema?.task_type,
-    selectedExperiment?.task_type,
-    selectedExperimentId,
-  ]);
-
-  async function handleCopySnippet() {
-    if (!snippets) return;
-    const text = snippets[snippetLang];
-    try {
-      await navigator.clipboard?.writeText(text);
-      setCopiedSnippet(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedSnippet(false);
-        copyTimerRef.current = null;
-      }, 2000);
-    } catch {
-      setCopiedSnippet(false);
-    }
-  }
 
   function handleResetDefaults() {
     if (!schema) return;
@@ -634,95 +584,10 @@ export function PlaygroundWorkspace() {
               >
                 Batch CSV
               </button>
-              <button
-                type="button"
-                aria-pressed={mode === "code"}
-                onClick={() => {
-                  setMode("code");
-                  setBatchResult(null);
-                }}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                  mode === "code"
-                    ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
-                    : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
-                }`}
-              >
-                Use Model
-              </button>
             </div>
           </div>
 
-          {mode === "code" ? (
-            <section
-              aria-label="Use Model code snippets"
-              className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
-            >
-              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DFD3] pb-4 dark:border-[#2A2A2A]">
-                <div>
-                  <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
-                    Use Model in Code
-                  </h2>
-                  <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
-                    Generated client-side from this model&apos;s feature defaults. Call the live API
-                    or load your exported{" "}
-                    <span className="font-mono">.joblib</span> pipeline locally.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div
-                    role="group"
-                    aria-label="Snippet language"
-                    className="inline-flex rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#2A2A2A] dark:bg-[#222222]"
-                  >
-                    {(
-                      [
-                        { id: "curl", label: "cURL" },
-                        { id: "pythonApi", label: "Python (API)" },
-                        { id: "pythonLocal", label: "Python (Local .joblib)" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={snippetLang === opt.id}
-                        onClick={() => {
-                          setSnippetLang(opt.id);
-                          setCopiedSnippet(false);
-                        }}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                          snippetLang === opt.id
-                            ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
-                            : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={!snippets}
-                    onClick={() => void handleCopySnippet()}
-                    className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-xs font-medium text-[#1F1E1B] hover:bg-[#F0ECE3] disabled:opacity-50 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
-                  >
-                    {copiedSnippet ? "Copied" : "Copy"}
-                  </button>
-                </div>
-              </div>
-
-              {loadingSchema ? (
-                <p className="text-sm text-[#5E5A50] dark:text-[#898989]">
-                  Loading feature schema…
-                </p>
-              ) : snippets ? (
-                <pre className="overflow-x-auto rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-4 text-xs leading-relaxed text-[#1F1E1B] dark:border-[#2A2A2A] dark:bg-[#121212] dark:text-[#EDEDED]">
-                  <code>{snippets[snippetLang]}</code>
-                </pre>
-              ) : null}
-            </section>
-          ) : mode === "batch" ? (
+          {mode === "batch" ? (
             <>
             <section
               aria-label="Batch CSV predictions"
