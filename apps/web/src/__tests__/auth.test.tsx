@@ -1,11 +1,13 @@
 import type { User } from "@supabase/supabase-js";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import AuthPage from "@/app/auth/page";
+import ResetPasswordPage from "@/app/auth/reset-password/page";
 import { AuthForm } from "@/components/AuthForm";
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
+import * as supabaseLib from "@/lib/supabase";
 
 const MOCK_USER = {
   id: "11111111-1111-1111-1111-111111111111",
@@ -36,6 +38,11 @@ function renderWithAuth(overrides: Partial<AuthContextValue> = {}) {
 }
 
 describe("AuthForm", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState({}, "", "/auth");
+  });
+
   it("toggles between Sign in and Sign up modes", () => {
     renderWithAuth();
 
@@ -230,5 +237,162 @@ describe("AuthForm", () => {
     expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Back to home/i })).toHaveAttribute("href", "/");
     expect(screen.getByRole("heading", { name: /Sign in to Zelphi/i })).toBeInTheDocument();
+  });
+
+  it("applies active emerald styling to the selected Sign in or Sign up tab", () => {
+    renderWithAuth();
+
+    const signInTab = screen.getByRole("tab", { name: "Sign in" });
+    const signUpTab = screen.getByRole("tab", { name: "Sign up" });
+
+    expect(signInTab.className).toContain("bg-[#006239]");
+    expect(signInTab.className).toContain("text-white");
+    expect(signUpTab.className).not.toContain("bg-[#006239]");
+
+    fireEvent.click(signUpTab);
+
+    expect(signUpTab.className).toContain("bg-[#006239]");
+    expect(signUpTab.className).toContain("text-white");
+    expect(signInTab.className).not.toContain("bg-[#006239]");
+  });
+
+  it("supports Forgot password? reset requests and returns cleanly to sign in", async () => {
+    const resetPasswordForEmail = vi.fn().mockResolvedValue({ error: null });
+    vi.spyOn(supabaseLib, "getSupabaseBrowserClient").mockReturnValue({
+      auth: { resetPasswordForEmail },
+    } as unknown as ReturnType<typeof supabaseLib.getSupabaseBrowserClient>);
+
+    renderWithAuth();
+
+    fireEvent.change(screen.getByLabelText(/^Email$/i), {
+      target: { value: "alice@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+
+    expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Email$/i)).toHaveValue("alice@example.com");
+    expect(screen.queryByLabelText(/^Password$/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+
+    await waitFor(() => {
+      expect(resetPasswordForEmail).toHaveBeenCalledWith("alice@example.com", {
+        redirectTo: expect.stringMatching(/\/auth\/reset-password$/),
+      });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /If an account exists for that email, a password reset link has been sent/i,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Back to sign in/i }));
+    expect(screen.getByRole("heading", { name: "Sign in to Zelphi" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Password$/i)).toBeInTheDocument();
+  });
+});
+
+describe("ResetPasswordPage", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState({}, "", "/auth");
+  });
+
+  it("renders standalone and shows an error card when the recovery link is missing or expired", async () => {
+    window.history.replaceState({}, "", "/auth/reset-password");
+    const getSession = vi.fn().mockResolvedValue({ data: { session: null } });
+    const onAuthStateChange = vi.fn().mockReturnValue({
+      data: { subscription: { unsubscribe: vi.fn() } },
+    });
+    vi.spyOn(supabaseLib, "getSupabaseBrowserClient").mockReturnValue({
+      auth: { getSession, onAuthStateChange },
+    } as unknown as ReturnType<typeof supabaseLib.getSupabaseBrowserClient>);
+
+    const authValue: AuthContextValue = {
+      user: null,
+      accessToken: null,
+      loading: false,
+      configured: true,
+      signIn: vi.fn().mockResolvedValue({ error: null }),
+      signUp: vi.fn().mockResolvedValue({ error: null }),
+      signOut: vi.fn().mockResolvedValue(undefined),
+    };
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <ResetPasswordPage />
+      </AuthContext.Provider>,
+    );
+
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to sign in/i })).toHaveAttribute("href", "/auth");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/missing, invalid, or has expired/i);
+    expect(screen.getByRole("link", { name: "Request a new reset link" })).toHaveAttribute(
+      "href",
+      "/auth",
+    );
+  });
+
+  it("exchanges PKCE recovery code, validates password rules, and calls updateUser", async () => {
+    window.history.replaceState({}, "", "/auth/reset-password?code=recovery-code-123");
+    const getSession = vi.fn().mockResolvedValue({ data: { session: null } });
+    const exchangeCodeForSession = vi.fn().mockResolvedValue({
+      data: { session: { access_token: "recovery-jwt", user: MOCK_USER } },
+      error: null,
+    });
+    const updateUser = vi.fn().mockResolvedValue({ data: { user: MOCK_USER }, error: null });
+    const onAuthStateChange = vi.fn().mockReturnValue({
+      data: { subscription: { unsubscribe: vi.fn() } },
+    });
+    vi.spyOn(supabaseLib, "getSupabaseBrowserClient").mockReturnValue({
+      auth: { getSession, exchangeCodeForSession, updateUser, onAuthStateChange },
+    } as unknown as ReturnType<typeof supabaseLib.getSupabaseBrowserClient>);
+
+    const authValue: AuthContextValue = {
+      user: null,
+      accessToken: null,
+      loading: false,
+      configured: true,
+      signIn: vi.fn().mockResolvedValue({ error: null }),
+      signUp: vi.fn().mockResolvedValue({ error: null }),
+      signOut: vi.fn().mockResolvedValue(undefined),
+    };
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <ResetPasswordPage />
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByLabelText("New Password")).toBeInTheDocument();
+    expect(exchangeCodeForSession).toHaveBeenCalledWith("recovery-code-123");
+
+    fireEvent.change(screen.getByLabelText("New Password"), { target: { value: "short" } });
+    fireEvent.change(screen.getByLabelText("Confirm New Password"), { target: { value: "short" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update password" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Password must be at least 8 characters.",
+    );
+    expect(updateUser).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("New Password"), { target: { value: "NewPass123!" } });
+    fireEvent.change(screen.getByLabelText("Confirm New Password"), {
+      target: { value: "Mismatch123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Update password" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Passwords do not match.");
+    expect(updateUser).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Confirm New Password"), {
+      target: { value: "NewPass123!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Update password" }));
+
+    await waitFor(() => {
+      expect(updateUser).toHaveBeenCalledWith({ password: "NewPass123!" });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(/Your password has been updated/i);
+    expect(screen.getByRole("link", { name: "Continue to Workspace" })).toHaveAttribute(
+      "href",
+      "/overview",
+    );
   });
 });

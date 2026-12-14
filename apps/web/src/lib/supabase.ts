@@ -33,6 +33,10 @@ export function getOAuthRedirectUrl(): string {
   return `${getAuthSiteUrl()}/auth/callback`;
 }
 
+export function getPasswordResetRedirectUrl(): string {
+  return `${getAuthSiteUrl()}/auth/reset-password`;
+}
+
 export function isSupabaseConfigured(): boolean {
   const { url, anonKey } = getSupabaseConfig();
   return url.length > 0 && anonKey.length > 0;
