@@ -268,7 +268,7 @@ describe("Zelphi Theme System (Light / Dark / System)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Navigate to Auth" }));
     expect(screen.getByRole("heading", { name: /Sign in to Zelphi/i })).toBeInTheDocument();
-    expect(screen.getAllByRole("img", { name: "Zelphi logo" }).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByRole("img", { name: "Zelphi logo" }).length).toBeGreaterThanOrEqual(1);
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.style.colorScheme).toBe("dark");
 

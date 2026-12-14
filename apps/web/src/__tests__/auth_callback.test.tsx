@@ -89,7 +89,7 @@ describe("AuthCallbackPanel", () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it("renders callback page inside AppShell", () => {
+  it("renders callback page standalone without AppShell sidebar and links back to home", () => {
     const value: AuthContextValue = {
       user: null,
       accessToken: null,
@@ -105,7 +105,8 @@ describe("AuthCallbackPanel", () => {
         <AuthCallbackPage />
       </AuthContext.Provider>,
     );
-    expect(screen.getByRole("navigation", { name: "Main navigation" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to home/i })).toHaveAttribute("href", "/");
     expect(screen.getByText("Signing you in...")).toBeInTheDocument();
   });
 });

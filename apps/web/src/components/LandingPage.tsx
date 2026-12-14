@@ -497,12 +497,15 @@ export function LandingPage() {
             <a href="#architecture" className="hover:text-[#1F1E1B] dark:hover:text-white">
               Architecture
             </a>
-            <Link href="/overview" className="hover:text-[#1F1E1B] dark:hover:text-white">
-              Overview
-            </Link>
-            <Link href="/auth" className="hover:text-[#1F1E1B] dark:hover:text-white">
-              Sign in
-            </Link>
+            {isAuthenticated ? (
+              <Link href="/overview" className="hover:text-[#1F1E1B] dark:hover:text-white">
+                Open Workspace
+              </Link>
+            ) : (
+              <Link href="/auth" className="hover:text-[#1F1E1B] dark:hover:text-white">
+                Sign in
+              </Link>
+            )}
           </div>
         </div>
       </footer>

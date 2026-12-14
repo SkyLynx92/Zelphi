@@ -92,6 +92,22 @@ describe("Public landing page (/)", () => {
     expect(screen.getByRole("link", { name: "Get Started Free" })).toHaveAttribute("href", "/auth");
     expect(screen.queryByRole("link", { name: "Open Workspace" })).not.toBeInTheDocument();
 
+    const footer = screen.getByRole("contentinfo");
+    expect(within(footer).queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
+    expect(within(footer).getByRole("link", { name: "Pipeline" })).toHaveAttribute(
+      "href",
+      "#pipeline",
+    );
+    expect(within(footer).getByRole("link", { name: "Capabilities" })).toHaveAttribute(
+      "href",
+      "#capabilities",
+    );
+    expect(within(footer).getByRole("link", { name: "Architecture" })).toHaveAttribute(
+      "href",
+      "#architecture",
+    );
+    expect(within(footer).getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/auth");
+
     // Compact theme control without verbose Settings description
     expect(screen.getByRole("radiogroup", { name: "Theme preference" })).toBeInTheDocument();
     expect(screen.queryByText(/Matches your device setting/i)).not.toBeInTheDocument();
@@ -105,7 +121,9 @@ describe("Public landing page (/)", () => {
     renderLanding({ user: MOCK_USER, accessToken: "jwt-alice" });
 
     expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open Workspace" })).toHaveAttribute("href", "/overview");
+    expect(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Open Workspace" }),
+    ).toHaveAttribute("href", "/overview");
     expect(screen.getByRole("link", { name: "Launch Workspace" })).toHaveAttribute(
       "href",
       "/overview",
@@ -117,6 +135,13 @@ describe("Public landing page (/)", () => {
     expect(
       within(screen.getByRole("banner")).queryByRole("link", { name: "Sign in" }),
     ).not.toBeInTheDocument();
+    const footer = screen.getByRole("contentinfo");
+    expect(within(footer).getByRole("link", { name: "Open Workspace" })).toHaveAttribute(
+      "href",
+      "/overview",
+    );
+    expect(within(footer).queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(within(footer).queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Get Started" })).not.toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledTimes(0);
   });

@@ -210,4 +210,25 @@ describe("AuthForm", () => {
     renderWithAuth({ configured: false });
     expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBeDisabled();
   });
+
+  it("renders /auth standalone without the workspace sidebar and provides a Back to home link", () => {
+    const authValue: AuthContextValue = {
+      user: null,
+      accessToken: null,
+      loading: false,
+      configured: true,
+      signIn: vi.fn().mockResolvedValue({ error: null }),
+      signUp: vi.fn().mockResolvedValue({ error: null }),
+      signOut: vi.fn().mockResolvedValue(undefined),
+    };
+    render(
+      <AuthContext.Provider value={authValue}>
+        <AuthPage />
+      </AuthContext.Provider>,
+    );
+
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Back to home/i })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("heading", { name: /Sign in to Zelphi/i })).toBeInTheDocument();
+  });
 });

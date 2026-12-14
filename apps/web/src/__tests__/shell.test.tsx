@@ -8,6 +8,13 @@ import { ApiStatusCard } from "@/components/ApiStatusCard";
 import { AppShell } from "@/components/AppShell";
 import { AuthContext, AuthProvider, type AuthContextValue } from "@/components/AuthProvider";
 
+const mockReplace = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/overview",
+  useRouter: () => ({ replace: mockReplace, push: vi.fn() }),
+}));
+
 const MOCK_USER = {
   id: "11111111-1111-1111-1111-111111111111",
   email: "alice@example.com",
@@ -15,6 +22,7 @@ const MOCK_USER = {
 
 describe("Zelphi shell", () => {
   afterEach(() => {
+    mockReplace.mockReset();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -153,7 +161,7 @@ describe("Zelphi shell", () => {
     expect(screen.queryByText("Connected")).not.toBeInTheDocument();
   });
 
-  it("renders overview quick-start links and downloadable sample CSV", async () => {
+  it("renders overview quick-start links and downloadable sample CSV when authenticated", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -167,10 +175,20 @@ describe("Zelphi shell", () => {
       ),
     );
 
+    const authValue: AuthContextValue = {
+      user: MOCK_USER,
+      accessToken: "jwt-alice",
+      loading: false,
+      configured: true,
+      signIn: vi.fn().mockResolvedValue({ error: null }),
+      signUp: vi.fn().mockResolvedValue({ error: null }),
+      signOut: vi.fn().mockResolvedValue(undefined),
+    };
+
     render(
-      <AuthProvider>
+      <AuthContext.Provider value={authValue}>
         <OverviewPage />
-      </AuthProvider>,
+      </AuthContext.Provider>,
     );
 
     expect(screen.getByText("Zelphi Workspace")).toBeInTheDocument();
@@ -200,8 +218,8 @@ describe("Zelphi shell", () => {
       "href",
       "/reports",
     );
-    expect(screen.getByRole("link", { name: "Sign in / Account" })).toHaveAttribute("href", "/auth");
-    expect(screen.queryByRole("link", { name: "Account" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute("href", "/auth");
+    expect(screen.queryByRole("link", { name: "Sign in / Account" })).not.toBeInTheDocument();
 
     expect(screen.getByRole("heading", { name: "End-to-End Workflow" })).toBeInTheDocument();
     expect(
@@ -240,6 +258,31 @@ describe("Zelphi shell", () => {
     await waitFor(() => {
       expect(screen.getByText("Connected")).toBeInTheDocument();
     });
+  });
+
+  it("redirects signed-out visitors on /overview to /auth without calling /api/v1/health", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const authValue: AuthContextValue = {
+      user: null,
+      accessToken: null,
+      loading: false,
+      configured: true,
+      signIn: vi.fn().mockResolvedValue({ error: null }),
+      signUp: vi.fn().mockResolvedValue({ error: null }),
+      signOut: vi.fn().mockResolvedValue(undefined),
+    };
+
+    render(
+      <AuthContext.Provider value={authValue}>
+        <OverviewPage />
+      </AuthContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(mockReplace).toHaveBeenCalledWith("/auth");
+    });
+    expect(screen.queryByText("Zelphi Workspace")).not.toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
   });
 
   it("shows Account instead of Sign in / Account on Overview when authenticated", async () => {

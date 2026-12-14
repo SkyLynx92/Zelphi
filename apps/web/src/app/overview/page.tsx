@@ -1,7 +1,12 @@
+"use client";
+
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
 import { ApiStatusCard } from "@/components/ApiStatusCard";
 import { AppShell } from "@/components/AppShell";
+import { useAuth } from "@/components/AuthProvider";
 import { QuickStartAccountLink } from "@/components/QuickStartAccountLink";
 
 const WORKFLOW_STAGES = [
@@ -38,6 +43,23 @@ const WORKFLOW_STAGES = [
 ];
 
 export default function OverviewPage() {
+  const router = useRouter();
+  const { user, loading } = useAuth();
+
+  useEffect(() => {
+    if (!loading && !user) {
+      router.replace("/auth");
+    }
+  }, [loading, user, router]);
+
+  if (loading || !user) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F5F2EB] px-4 py-12 text-sm text-[#5E5A50] dark:bg-[#121212] dark:text-[#898989]">
+        {loading ? "Checking session…" : "Redirecting to sign in…"}
+      </div>
+    );
+  }
+
   return (
     <AppShell>
       <div className="space-y-8">
