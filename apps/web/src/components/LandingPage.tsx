@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { type MouseEvent } from "react";
 
 import { useAuth } from "@/components/AuthProvider";
 import { ThemeSegmentedControl } from "@/components/ThemeSegmentedControl";
@@ -103,6 +104,31 @@ export function LandingPage() {
   const { user, loading } = useAuth();
   const isAuthenticated = !loading && Boolean(user);
 
+  function getScrollBehavior(): ScrollBehavior {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches
+    ) {
+      return "auto";
+    }
+    return "smooth";
+  }
+
+  function handleSectionScroll(event: MouseEvent<HTMLAnchorElement>, sectionId: string) {
+    event.preventDefault();
+    const target = document.getElementById(sectionId);
+    if (target) {
+      target.scrollIntoView({ behavior: getScrollBehavior(), block: "start" });
+    }
+    window.history.replaceState(null, "", `#${sectionId}`);
+  }
+
+  function handleBrandClick(event: MouseEvent<HTMLAnchorElement>) {
+    event.preventDefault();
+    window.scrollTo({ top: 0, behavior: getScrollBehavior() });
+    window.history.replaceState(null, "", "/");
+  }
+
   return (
     <div className="min-h-screen bg-[#F5F2EB] text-[#1F1E1B] dark:bg-[#121212] dark:text-[#EDEDED]">
       <header className="sticky top-0 z-30 border-b border-[#E4DFD3] bg-[#F5F2EB]/90 backdrop-blur dark:border-[#262626] dark:bg-[#121212]/90">
@@ -110,6 +136,7 @@ export function LandingPage() {
           <div className="flex items-center gap-3">
             <Link
               href="/"
+              onClick={handleBrandClick}
               className="flex items-center gap-2.5 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] dark:focus-visible:outline-[#3ECF8E]"
             >
               <img
@@ -134,18 +161,21 @@ export function LandingPage() {
           >
             <a
               href="#pipeline"
+              onClick={(event) => handleSectionScroll(event, "pipeline")}
               className="transition-colors hover:text-[#1F1E1B] dark:hover:text-white"
             >
               Pipeline
             </a>
             <a
               href="#capabilities"
+              onClick={(event) => handleSectionScroll(event, "capabilities")}
               className="transition-colors hover:text-[#1F1E1B] dark:hover:text-white"
             >
               Capabilities
             </a>
             <a
               href="#architecture"
+              onClick={(event) => handleSectionScroll(event, "architecture")}
               className="transition-colors hover:text-[#1F1E1B] dark:hover:text-white"
             >
               Architecture
@@ -205,6 +235,7 @@ export function LandingPage() {
               </Link>
               <a
                 href="#capabilities"
+                onClick={(event) => handleSectionScroll(event, "capabilities")}
                 className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-5 py-2.5 text-sm font-medium text-[#1F1E1B] hover:bg-[#F0ECE3] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C] dark:focus-visible:outline-[#3ECF8E]"
               >
                 Explore Capabilities
@@ -357,7 +388,7 @@ export function LandingPage() {
           </div>
         </section>
 
-        <section id="pipeline" aria-labelledby="pipeline-heading" className="space-y-4">
+        <section id="pipeline" aria-labelledby="pipeline-heading" className="scroll-mt-24 space-y-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2
               id="pipeline-heading"
@@ -384,7 +415,11 @@ export function LandingPage() {
           </div>
         </section>
 
-        <section id="capabilities" aria-labelledby="capabilities-heading" className="space-y-6">
+        <section
+          id="capabilities"
+          aria-labelledby="capabilities-heading"
+          className="scroll-mt-24 space-y-6"
+        >
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
               Capabilities
@@ -419,7 +454,11 @@ export function LandingPage() {
           </div>
         </section>
 
-        <section id="architecture" aria-labelledby="architecture-heading" className="space-y-6">
+        <section
+          id="architecture"
+          aria-labelledby="architecture-heading"
+          className="scroll-mt-24 space-y-6"
+        >
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
               Architecture &amp; Trust
@@ -488,13 +527,25 @@ export function LandingPage() {
             <span>Beyond Data. Into Intelligence.</span>
           </div>
           <div className="flex flex-wrap items-center gap-4">
-            <a href="#pipeline" className="hover:text-[#1F1E1B] dark:hover:text-white">
+            <a
+              href="#pipeline"
+              onClick={(event) => handleSectionScroll(event, "pipeline")}
+              className="hover:text-[#1F1E1B] dark:hover:text-white"
+            >
               Pipeline
             </a>
-            <a href="#capabilities" className="hover:text-[#1F1E1B] dark:hover:text-white">
+            <a
+              href="#capabilities"
+              onClick={(event) => handleSectionScroll(event, "capabilities")}
+              className="hover:text-[#1F1E1B] dark:hover:text-white"
+            >
               Capabilities
             </a>
-            <a href="#architecture" className="hover:text-[#1F1E1B] dark:hover:text-white">
+            <a
+              href="#architecture"
+              onClick={(event) => handleSectionScroll(event, "architecture")}
+              className="hover:text-[#1F1E1B] dark:hover:text-white"
+            >
               Architecture
             </a>
             {isAuthenticated ? (

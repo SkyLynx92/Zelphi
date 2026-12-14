@@ -35,6 +35,7 @@ function renderLanding(authOverrides: Partial<AuthContextValue> = {}) {
 describe("Public landing page (/)", () => {
   afterEach(() => {
     document.documentElement.classList.remove("dark");
+    window.history.replaceState(null, "", "/");
     vi.restoreAllMocks();
   });
 
@@ -154,5 +155,45 @@ describe("Public landing page (/)", () => {
 
     expect(darkRadio).toHaveAttribute("aria-checked", "true");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
+  });
+
+  it("smoothly scrolls to section anchors and back to top on brand click", () => {
+    const scrollIntoViewMock = vi.fn();
+    const scrollToMock = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: scrollIntoViewMock,
+    });
+    Object.defineProperty(window, "scrollTo", {
+      configurable: true,
+      writable: true,
+      value: scrollToMock,
+    });
+
+    renderLanding();
+
+    const header = screen.getByRole("banner");
+    fireEvent.click(within(header).getByRole("link", { name: "Pipeline" }));
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    expect(scrollIntoViewMock.mock.instances[0]).toBe(document.getElementById("pipeline"));
+    expect(scrollIntoViewMock).toHaveBeenLastCalledWith({ behavior: "smooth", block: "start" });
+    expect(window.location.hash).toBe("#pipeline");
+
+    fireEvent.click(screen.getByRole("link", { name: "Explore Capabilities" }));
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(2);
+    expect(scrollIntoViewMock.mock.instances[1]).toBe(document.getElementById("capabilities"));
+    expect(scrollIntoViewMock).toHaveBeenLastCalledWith({ behavior: "smooth", block: "start" });
+    expect(window.location.hash).toBe("#capabilities");
+
+    fireEvent.click(within(header).getByRole("link", { name: "Architecture" }));
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(3);
+    expect(scrollIntoViewMock.mock.instances[2]).toBe(document.getElementById("architecture"));
+    expect(scrollIntoViewMock).toHaveBeenLastCalledWith({ behavior: "smooth", block: "start" });
+    expect(window.location.hash).toBe("#architecture");
+
+    fireEvent.click(within(header).getByRole("link", { name: /Zelphi/i }));
+    expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(window.location.hash).toBe("");
   });
 });
