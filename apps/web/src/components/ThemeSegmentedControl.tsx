@@ -60,8 +60,10 @@ function ThemeIcon({ option }: { option: ThemePreference }) {
 
 export function ThemeSegmentedControl({
   labelledBy,
+  compact = false,
 }: {
   labelledBy?: string;
+  compact?: boolean;
 }) {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -93,40 +95,57 @@ export function ThemeSegmentedControl({
   const activeOption =
     THEME_OPTIONS.find((option) => option.value === theme) ?? THEME_OPTIONS[2];
 
+  const radioGroup = (
+    <div
+      role="radiogroup"
+      aria-label={labelledBy ? undefined : "Theme preference"}
+      aria-labelledby={labelledBy}
+      className={
+        compact
+          ? "inline-grid grid-cols-3 gap-0.5 rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-0.5 dark:border-[#2A2A2A] dark:bg-[#232323]"
+          : "inline-grid w-full max-w-md grid-cols-3 gap-1 rounded-xl border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#2A2A2A] dark:bg-[#232323]"
+      }
+    >
+      {THEME_OPTIONS.map((option, index) => {
+        const isSelected = theme === option.value;
+        return (
+          <button
+            key={option.value}
+            ref={(el) => {
+              buttonRefs.current[index] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-label={option.label}
+            aria-checked={isSelected}
+            tabIndex={isSelected ? 0 : -1}
+            onClick={() => setTheme(option.value)}
+            onKeyDown={(event) => handleKeyDown(event, index)}
+            className={`flex items-center justify-center font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] dark:focus-visible:outline-[#3ECF8E] ${
+              compact
+                ? "gap-1.5 rounded-md px-2.5 py-1 text-xs"
+                : "gap-2 rounded-lg px-3 py-2 text-sm"
+            } ${
+              isSelected
+                ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+            }`}
+          >
+            <ThemeIcon option={option.value} />
+            <span className={compact ? "hidden sm:inline" : undefined}>{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (compact) {
+    return radioGroup;
+  }
+
   return (
     <div className="space-y-3">
-      <div
-        role="radiogroup"
-        aria-label={labelledBy ? undefined : "Theme preference"}
-        aria-labelledby={labelledBy}
-        className="inline-grid w-full max-w-md grid-cols-3 gap-1 rounded-xl border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#2A2A2A] dark:bg-[#232323]"
-      >
-        {THEME_OPTIONS.map((option, index) => {
-          const isSelected = theme === option.value;
-          return (
-            <button
-              key={option.value}
-              ref={(el) => {
-                buttonRefs.current[index] = el;
-              }}
-              type="button"
-              role="radio"
-              aria-checked={isSelected}
-              tabIndex={isSelected ? 0 : -1}
-              onClick={() => setTheme(option.value)}
-              onKeyDown={(event) => handleKeyDown(event, index)}
-              className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] dark:focus-visible:outline-[#3ECF8E] ${
-                isSelected
-                  ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
-                  : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
-              }`}
-            >
-              <ThemeIcon option={option.value} />
-              <span>{option.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {radioGroup}
 
       <p className="text-xs text-[#5E5A50] dark:text-[#898989]" aria-live="polite">
         {activeOption.description}{" "}

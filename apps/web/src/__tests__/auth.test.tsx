@@ -83,7 +83,10 @@ describe("AuthForm", () => {
       "/brand/zelphi-logo.png",
     );
     expect(screen.getByText("alice@example.com")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Return to Workspace" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Return to Workspace" })).toHaveAttribute(
+      "href",
+      "/overview",
+    );
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
 
     expect(screen.queryByRole("tab", { name: "Sign in" })).not.toBeInTheDocument();
@@ -123,7 +126,10 @@ describe("AuthForm", () => {
       expect(logo).toHaveAttribute("src", "/brand/zelphi-logo.png");
     }
     expect(screen.getAllByText("alice@example.com").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole("link", { name: "Return to Workspace" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Return to Workspace" })).toHaveAttribute(
+      "href",
+      "/overview",
+    );
 
     const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
     fireEvent.click(signOutButtons[signOutButtons.length - 1]!);

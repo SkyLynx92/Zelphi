@@ -2,7 +2,7 @@ import type { User } from "@supabase/supabase-js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import HomePage from "@/app/page";
+import OverviewPage from "@/app/overview/page";
 import ReportsPage from "@/app/reports/page";
 import { ApiStatusCard } from "@/components/ApiStatusCard";
 import { AppShell } from "@/components/AppShell";
@@ -50,6 +50,7 @@ describe("Zelphi shell", () => {
     }
     expect(nav).not.toHaveTextContent("M5");
     expect(screen.getByText("v1.1.0")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/overview");
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
     expect(screen.getByRole("link", { name: "Datasets" })).toHaveAttribute("href", "/datasets");
     expect(screen.getByRole("link", { name: "Experiments" })).toHaveAttribute(
@@ -168,7 +169,7 @@ describe("Zelphi shell", () => {
 
     render(
       <AuthProvider>
-        <HomePage />
+        <OverviewPage />
       </AuthProvider>,
     );
 
@@ -267,7 +268,7 @@ describe("Zelphi shell", () => {
 
     render(
       <AuthContext.Provider value={authValue}>
-        <HomePage />
+        <OverviewPage />
       </AuthContext.Provider>,
     );
 

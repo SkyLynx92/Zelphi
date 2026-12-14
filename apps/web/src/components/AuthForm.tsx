@@ -185,7 +185,7 @@ export function AuthForm() {
 
         <div className="mt-5 flex flex-wrap gap-3">
           <Link
-            href="/"
+            href="/overview"
             className="flex-1 rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-center text-sm font-medium text-white hover:bg-[#004F2E] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746] dark:focus-visible:outline-[#3ECF8E]"
           >
             Return to Workspace

@@ -12,7 +12,7 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { label: "Overview", href: "/" },
+  { label: "Overview", href: "/overview" },
   { label: "Projects", href: "/projects" },
   { label: "Datasets", href: "/datasets" },
   { label: "Experiments", href: "/experiments" },
@@ -32,7 +32,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div>
             <div className="flex items-center justify-between gap-2 border-b border-[#E4DFD3] px-4 py-4 dark:border-[#262626]">
               <Link
-                href="/"
+                href="/overview"
                 className="flex min-w-0 items-center gap-3 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] dark:focus-visible:outline-[#3ECF8E]"
               >
                 <img
@@ -59,8 +59,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <nav aria-label="Main navigation" className="p-3">
               <ul className="grid grid-cols-2 gap-1 sm:grid-cols-3 lg:grid-cols-1">
                 {NAV_ITEMS.map((item) => {
-                  const isActive =
-                    item.href === "/" ? pathname === "/" : pathname?.startsWith(item.href);
+                  const isActive = Boolean(pathname?.startsWith(item.href));
                   return (
                     <li key={item.label}>
                       <Link
