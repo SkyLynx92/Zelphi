@@ -57,6 +57,8 @@ describe("Zelphi shell", () => {
       expect(nav).toHaveTextContent(label);
     }
     expect(nav).not.toHaveTextContent("M5");
+    expect(nav).toHaveTextContent("Workspace");
+    expect(nav).toHaveTextContent("Modeling");
     expect(screen.getByText("v1.1.0")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/overview");
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
@@ -205,18 +207,10 @@ describe("Zelphi shell", () => {
     expect(screen.queryByText(/Reproducible tabular data analysis/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Release Ready/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/v0\.1\.0 · Release Ready/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /New Project/i })).toHaveAttribute("href", "/projects");
     expect(screen.getByRole("link", { name: /Download Sample CSV/i })).toHaveAttribute(
       "href",
       "/sample-datasets/customer_churn_demo.csv",
-    );
-    expect(screen.getByRole("link", { name: "Open Projects" })).toHaveAttribute("href", "/projects");
-    expect(screen.getByRole("link", { name: "Experiments Hub" })).toHaveAttribute(
-      "href",
-      "/experiments",
-    );
-    expect(screen.getByRole("link", { name: "Open Reports & Exports" })).toHaveAttribute(
-      "href",
-      "/reports",
     );
     expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute("href", "/auth");
     expect(screen.queryByRole("link", { name: "Sign in / Account" })).not.toBeInTheDocument();
@@ -226,15 +220,18 @@ describe("Zelphi shell", () => {
       screen.queryByRole("heading", { name: "End-to-End Workflow Architecture" }),
     ).not.toBeInTheDocument();
 
-    for (const stepTitle of [
-      "1. Ingest & Validate",
-      "2. Profile & AI-Assisted EDA",
-      "3. Clean, Preprocess & Export",
-      "4. Train & Explain Models",
-      "5. Interactive Inference Playground",
-      "6. Track, Compare & Report",
-    ]) {
+    for (const [stepTitle, expectedHref] of [
+      ["1. Ingest & Validate", "/projects"],
+      ["2. Profile & AI-Assisted EDA", "/datasets"],
+      ["3. Clean, Preprocess & Export", "/datasets"],
+      ["4. Train & Explain Models", "/experiments"],
+      ["5. Interactive Inference Playground", "/playground"],
+      ["6. Track, Compare & Report", "/reports"],
+    ] as const) {
       expect(screen.getByRole("heading", { name: stepTitle })).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: new RegExp(stepTitle.replace(".", "\\."), "i") }),
+      ).toHaveAttribute("href", expectedHref);
     }
 
     for (const removedLabel of [

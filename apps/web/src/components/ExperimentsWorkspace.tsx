@@ -318,9 +318,12 @@ export function ExperimentsWorkspace() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#2A2A2A]">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#262626]">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
+            Modeling
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
             Experiments Hub
           </h1>
           <p className="mt-1 text-sm text-[#5E5A50] dark:text-[#898989]">
@@ -333,13 +336,13 @@ export function ExperimentsWorkspace() {
             type="button"
             disabled={comparing || compareIds.length < 2 || compareIds.length > 10}
             onClick={() => void handleCompareSelected()}
-            className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-sm font-medium text-white hover:bg-[#004F2E] disabled:opacity-50 dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
+            className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-[#004F2E] disabled:opacity-50 dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
           >
             {comparing ? "Comparing…" : `Compare Selected (${compareIds.length})`}
           </button>
           <Link
             href="/datasets"
-            className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-4 py-2 text-sm font-medium text-[#5E5A50] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+            className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-4 py-2 text-xs font-medium text-[#1F1E1B] transition-colors hover:bg-[#F0ECE3] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#EDEDED] dark:hover:bg-[#2A2A2A]"
           >
             Open Model Lab
           </Link>
@@ -373,29 +376,35 @@ export function ExperimentsWorkspace() {
       ) : null}
 
       <section aria-label="Experiment summary" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-          <p className="text-xs font-medium text-[#5E5A50] dark:text-[#898989]">
+        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
             Total Experiments
           </p>
-          <p className="mt-1 text-2xl font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+          <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
             {summary.total}
           </p>
         </div>
-        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-          <p className="text-xs font-medium text-[#5E5A50] dark:text-[#898989]">Succeeded</p>
-          <p className="mt-1 text-2xl font-semibold text-[#006239] dark:text-[#3ECF8E]">
+        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+            Succeeded
+          </p>
+          <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#006239] dark:text-[#3ECF8E]">
             {summary.succeeded}
           </p>
         </div>
-        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-          <p className="text-xs font-medium text-[#5E5A50] dark:text-[#898989]">Classification</p>
-          <p className="mt-1 text-2xl font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+            Classification
+          </p>
+          <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
             {summary.classification}
           </p>
         </div>
-        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-          <p className="text-xs font-medium text-[#5E5A50] dark:text-[#898989]">Regression</p>
-          <p className="mt-1 text-2xl font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+        <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+            Regression
+          </p>
+          <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
             {summary.regression}
           </p>
         </div>
@@ -403,7 +412,7 @@ export function ExperimentsWorkspace() {
 
       <section
         aria-label="Filter experiments"
-        className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+        className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]"
       >
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div>
@@ -571,13 +580,28 @@ export function ExperimentsWorkspace() {
 
       <section
         aria-label="Experiments list"
-        className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+        className="overflow-hidden rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] shadow-sm dark:border-[#262626] dark:bg-[#171717]"
       >
         {loading ? (
           <p className="p-6 text-sm text-[#5E5A50] dark:text-[#898989]">Loading experiments…</p>
         ) : visibleExperiments.length === 0 ? (
-          <div className="p-6 text-sm text-[#5E5A50] dark:text-[#898989]">
-            <p>
+          <div className="p-8 text-center">
+            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[#E4DFD3] bg-[#F0ECE3] text-[#006239] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#3ECF8E]">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.75}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-5 w-5"
+              >
+                <path d="M7.5 3.25h5M8.5 3.25v4.3l-4.2 6.8a1.25 1.25 0 0 0 1.07 1.9h9.26a1.25 1.25 0 0 0 1.07-1.9l-4.2-6.8v-4.3" />
+                <path d="M6.3 12h7.4" />
+              </svg>
+            </div>
+            <p className="text-sm text-[#5E5A50] dark:text-[#898989]">
               {experiments.length === 0
                 ? "No experiments match these filters yet. Train a baseline model from any dataset's Model Lab."
                 : "No experiments match your current search query."}
@@ -585,8 +609,8 @@ export function ExperimentsWorkspace() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-sm dark:divide-[#2A2A2A]">
-              <thead className="bg-[#F0ECE3] text-xs font-medium uppercase tracking-wide text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+            <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-sm dark:divide-[#262626]">
+              <thead className="bg-[#F0ECE3] text-xs font-medium uppercase tracking-wide text-[#5E5A50] dark:bg-[#222222] dark:text-[#A1A1A1]">
                 <tr>
                   <th className="px-3 py-2.5">Select</th>
                   <th className="px-3 py-2.5">Experiment</th>
@@ -598,7 +622,7 @@ export function ExperimentsWorkspace() {
                   <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#2A2A2A] dark:text-[#A1A1A1]">
+              <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#262626] dark:text-[#A1A1A1]">
                 {visibleExperiments.map((exp) => {
                   const projectName =
                     projectNamesById.get(exp.project_id) ?? `${exp.project_id.slice(0, 8)}…`;
@@ -613,7 +637,7 @@ export function ExperimentsWorkspace() {
                   return (
                     <tr
                       key={exp.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-[#1F1F1F]"
+                      className="transition-colors hover:bg-[#F0ECE3]/60 dark:hover:bg-[#222222]/60"
                     >
                       <td className="px-3 py-2.5">
                         <input

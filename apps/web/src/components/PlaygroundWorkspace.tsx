@@ -433,7 +433,7 @@ export function PlaygroundWorkspace() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#2A2A2A]">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#262626]">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
             Live Model Inference
@@ -449,7 +449,7 @@ export function PlaygroundWorkspace() {
 
         <Link
           href="/experiments"
-          className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-4 py-2 text-sm font-medium text-[#5E5A50] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+          className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-4 py-2 text-xs font-medium text-[#1F1E1B] transition-colors hover:bg-[#F0ECE3] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#EDEDED] dark:hover:bg-[#2A2A2A]"
         >
           Back to Experiments
         </Link>
@@ -469,15 +469,29 @@ export function PlaygroundWorkspace() {
           Loading trained models…
         </div>
       ) : experiments.length === 0 ? (
-        <section className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
+        <section className="rounded-xl border border-dashed border-[#D6D0C2] bg-[#FCFBF8] p-8 text-center shadow-sm dark:border-[#2E2E2E] dark:bg-[#171717]">
+          <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[#E4DFD3] bg-[#F0ECE3] text-[#006239] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#3ECF8E]">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.75}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-5 w-5"
+            >
+              <polygon points="6.25 4.25 16 10 6.25 15.75 6.25 4.25" />
+            </svg>
+          </div>
           <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
             No trained models ready for inference yet
           </h2>
-          <p className="mt-1 text-sm text-[#5E5A50] dark:text-[#898989]">
+          <p className="mx-auto mt-1 max-w-lg text-sm text-[#5E5A50] dark:text-[#898989]">
             Train a classification or regression model inside any dataset&apos;s Model Lab to test
             live predictions here.
           </p>
-          <div className="mt-4 flex flex-wrap gap-3">
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
             <Link
               href="/projects"
               className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-xs font-medium text-white hover:bg-[#004F2E] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
@@ -486,7 +500,7 @@ export function PlaygroundWorkspace() {
             </Link>
             <Link
               href="/datasets"
-              className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-4 py-2 text-xs font-medium text-[#5E5A50] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+              className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-4 py-2 text-xs font-medium text-[#1F1E1B] hover:bg-[#F0ECE3] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#EDEDED] dark:hover:bg-[#2A2A2A]"
             >
               Browse Datasets
             </Link>
@@ -496,7 +510,7 @@ export function PlaygroundWorkspace() {
         <>
           <section
             aria-label="Model selection"
-            className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+            className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#262626] dark:bg-[#171717]"
           >
             <div className="grid gap-4 lg:grid-cols-4 lg:items-end">
               <div className="lg:col-span-2">
@@ -510,7 +524,7 @@ export function PlaygroundWorkspace() {
                   id="playground-model-select"
                   value={selectedExperimentId}
                   onChange={(e) => setSelectedExperimentId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-2 text-sm text-[#1F1E1B] focus:border-[#006239] focus:outline-none dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:focus:border-[#3ECF8E]"
+                  className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-2 text-sm text-[#1F1E1B] focus:border-[#006239] focus:outline-none dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#EDEDED] dark:focus:border-[#3ECF8E]"
                 >
                   {experiments.map((exp) => (
                     <option key={exp.id} value={exp.id}>
@@ -520,7 +534,7 @@ export function PlaygroundWorkspace() {
                 </select>
               </div>
 
-              <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3 py-2 dark:border-[#2A2A2A] dark:bg-[#232323]">
+              <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3 py-2 dark:border-[#262626] dark:bg-[#222222]">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
                   Task &amp; Target
                 </p>
@@ -535,7 +549,7 @@ export function PlaygroundWorkspace() {
                 </p>
               </div>
 
-              <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3 py-2 dark:border-[#2A2A2A] dark:bg-[#232323]">
+              <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3 py-2 dark:border-[#262626] dark:bg-[#222222]">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
                   Best Model
                 </p>
@@ -787,9 +801,9 @@ export function PlaygroundWorkspace() {
           <div className="grid gap-6 lg:grid-cols-12">
             <section
               aria-label="Feature inputs"
-              className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717] lg:col-span-7"
+              className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#262626] dark:bg-[#171717] lg:col-span-7"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4DFD3] pb-4 dark:border-[#2A2A2A]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4DFD3] pb-4 dark:border-[#262626]">
                 <div>
                   <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
                     Feature Inputs
@@ -891,9 +905,9 @@ export function PlaygroundWorkspace() {
 
             <section
               aria-label="Prediction result"
-              className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717] lg:col-span-5"
+              className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#262626] dark:bg-[#171717] lg:col-span-5"
             >
-              <h2 className="border-b border-[#E4DFD3] pb-4 text-base font-semibold text-[#1F1E1B] dark:border-[#2A2A2A] dark:text-[#EDEDED]">
+              <h2 className="border-b border-[#E4DFD3] pb-4 text-base font-semibold text-[#1F1E1B] dark:border-[#262626] dark:text-[#EDEDED]">
                 Prediction Result
               </h2>
 

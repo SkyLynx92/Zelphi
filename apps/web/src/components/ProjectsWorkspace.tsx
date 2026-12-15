@@ -180,9 +180,12 @@ export function ProjectsWorkspace() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#2A2A2A]">
+      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#262626]">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
+            Workspace
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
             Projects
           </h1>
           <p className="mt-1 text-sm text-[#5E5A50] dark:text-[#898989]">
@@ -190,12 +193,12 @@ export function ProjectsWorkspace() {
           </p>
         </div>
 
-        <label className="inline-flex items-center gap-2 text-sm text-[#5E5A50] dark:text-[#A1A1A1]">
+        <label className="inline-flex items-center gap-2 rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-1.5 text-xs font-medium text-[#5E5A50] dark:border-[#262626] dark:bg-[#171717] dark:text-[#A1A1A1]">
           <input
             type="checkbox"
             checked={includeArchived}
             onChange={(e) => setIncludeArchived(e.target.checked)}
-            className="h-4 w-4 rounded border-[#D6D0C2] text-[#006239] accent-[#006239] focus:ring-[#006239] dark:border-[#333333] dark:bg-[#171717] dark:accent-[#3ECF8E]"
+            className="h-3.5 w-3.5 rounded border-[#D6D0C2] text-[#006239] accent-[#006239] focus:ring-[#006239] dark:border-[#333333] dark:bg-[#222222] dark:accent-[#3ECF8E]"
           />
           <span>Show archived</span>
         </label>
@@ -203,7 +206,7 @@ export function ProjectsWorkspace() {
 
       <section
         aria-labelledby="create-project-heading"
-        className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+        className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#262626] dark:bg-[#171717]"
       >
         <h2
           id="create-project-heading"
@@ -284,8 +287,24 @@ export function ProjectsWorkspace() {
             Loading projects…
           </div>
         ) : projects.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#D6D0C2] bg-[#FCFBF8] p-8 text-center text-sm text-[#5E5A50] dark:border-[#333333] dark:bg-[#171717] dark:text-[#898989]">
-            No projects yet. Create your first project above to get started.
+          <div className="rounded-xl border border-dashed border-[#D6D0C2] bg-[#FCFBF8] p-8 text-center dark:border-[#2E2E2E] dark:bg-[#171717]">
+            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[#E4DFD3] bg-[#F0ECE3] text-[#006239] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#3ECF8E]">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.75}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-5 w-5"
+              >
+                <path d="M2.75 5.5A1.75 1.75 0 0 1 4.5 3.75h3.1l1.5 1.75h6.4a1.75 1.75 0 0 1 1.75 1.75v7.5a1.75 1.75 0 0 1-1.75 1.75H4.5a1.75 1.75 0 0 1-1.75-1.75V5.5Z" />
+              </svg>
+            </div>
+            <p className="text-sm text-[#5E5A50] dark:text-[#898989]">
+              No projects yet. Create your first project above to get started.
+            </p>
           </div>
         ) : (
           <ul className="grid gap-4 md:grid-cols-2">
@@ -297,7 +316,7 @@ export function ProjectsWorkspace() {
               return (
                 <li
                   key={project.id}
-                  className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+                  className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm transition-colors hover:border-[#006239]/45 dark:border-[#262626] dark:bg-[#171717] dark:hover:border-[#3ECF8E]/40"
                 >
                   {isEditing ? (
                     <form
@@ -372,12 +391,14 @@ export function ProjectsWorkspace() {
                         </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4DFD3] pt-3 text-xs text-[#5E5A50] dark:border-[#2A2A2A] dark:text-[#898989]">
-                        <span>Updated {new Date(project.updated_at).toLocaleDateString()}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E4DFD3] pt-3 text-xs text-[#5E5A50] dark:border-[#262626] dark:text-[#898989]">
+                        <span className="font-mono text-[11px]">
+                          Updated {new Date(project.updated_at).toLocaleDateString()}
+                        </span>
                         <div className="flex gap-2">
                           <Link
                             href={`/projects/${project.id}`}
-                            className="rounded-md border border-[#3ECF8E]/40 bg-[#006239] px-2.5 py-1 font-medium text-white hover:bg-[#004F2E] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
+                            className="rounded-md border border-[#3ECF8E]/35 bg-[#E6F4EC] px-2.5 py-1 font-medium text-[#006239] transition-colors hover:bg-[#D5ECDF] dark:bg-[#006239]/15 dark:text-[#3ECF8E] dark:hover:bg-[#006239]/25"
                           >
                             Open project
                           </Link>

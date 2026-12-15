@@ -45,7 +45,7 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-export function ApiStatusCard() {
+export function ApiStatusCard({ compact = false }: { compact?: boolean } = {}) {
   const [state, setState] = useState<HealthState>("loading");
   const activeControllerRef = useRef<AbortController | null>(null);
 
@@ -173,6 +173,49 @@ export function ApiStatusCard() {
         : state === "loading"
           ? "Connecting..."
           : "Disconnected";
+
+  if (compact) {
+    return (
+      <div className="flex flex-col items-start gap-1.5 sm:items-end">
+        <div
+          aria-label="Backend connection status"
+          className="inline-flex items-center gap-2 rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-1.5 shadow-sm dark:border-[#262626] dark:bg-[#171717]"
+        >
+          <span
+            aria-live="polite"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${statusPillClass}`}
+          >
+            <span
+              aria-hidden="true"
+              className={`inline-block h-2 w-2 rounded-full ${statusDotClass}`}
+            />
+            <span>{statusLabel}</span>
+          </span>
+          <span aria-hidden="true" className="h-3.5 w-px bg-[#E4DFD3] dark:bg-[#2E2E2E]" />
+          <button
+            type="button"
+            disabled={state === "loading"}
+            onClick={() => void checkHealth()}
+            className="text-xs font-medium text-[#5E5A50] transition-colors hover:text-[#1F1E1B] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006239] disabled:cursor-not-allowed disabled:opacity-60 dark:text-[#A1A1A1] dark:hover:text-[#EDEDED] dark:focus-visible:outline-[#3ECF8E]"
+          >
+            {state === "loading" ? "Refreshing..." : state === "waking" ? "Waking..." : "Refresh"}
+          </button>
+        </div>
+
+        {state === "waking" ? (
+          <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
+            Waking up analysis server...
+          </p>
+        ) : null}
+
+        {state === "error" ? (
+          <p role="alert" className="text-xs text-rose-700 dark:text-rose-300 sm:text-right">
+            {unavailableMessage}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <section

@@ -168,9 +168,12 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
         </div>
       ) : dataset ? (
         <>
-          <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#2A2A2A]">
+          <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DFD3] pb-5 dark:border-[#262626]">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
+                Dataset Inspection
+              </p>
+              <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
                 {dataset.name}
               </h1>
               <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
@@ -179,34 +182,42 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
             </div>
             <Link
               href={`/projects/${dataset.project_id}`}
-              className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-xs font-medium text-[#5E5A50] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+              className="rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-xs font-medium text-[#1F1E1B] transition-colors hover:bg-[#F0ECE3] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#EDEDED] dark:hover:bg-[#2A2A2A]"
             >
               Back to project
             </Link>
           </header>
 
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-              <dt className="text-xs text-[#5E5A50] dark:text-[#898989]">Rows</dt>
-              <dd className="mt-1 text-lg font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+                Rows
+              </dt>
+              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
                 {dataset.row_count?.toLocaleString() ?? "—"}
               </dd>
             </div>
-            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-              <dt className="text-xs text-[#5E5A50] dark:text-[#898989]">Columns</dt>
-              <dd className="mt-1 text-lg font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+                Columns
+              </dt>
+              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
                 {dataset.column_count ?? "—"}
               </dd>
             </div>
-            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-              <dt className="text-xs text-[#5E5A50] dark:text-[#898989]">File Size</dt>
-              <dd className="mt-1 text-lg font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+                File Size
+              </dt>
+              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
                 {formatBytes(dataset.file_size_bytes)}
               </dd>
             </div>
-            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
-              <dt className="text-xs text-[#5E5A50] dark:text-[#898989]">Memory Estimate</dt>
-              <dd className="mt-1 text-lg font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+            <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-4 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-[#5E5A50] dark:text-[#898989]">
+                Memory Estimate
+              </dt>
+              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#1F1E1B] dark:text-[#EDEDED]">
                 {dataset.schema_json
                   ? formatBytes(dataset.schema_json.memory_estimate_bytes)
                   : "—"}

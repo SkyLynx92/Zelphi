@@ -343,8 +343,11 @@ export function ReportsWorkspace({
   return (
     <div className="space-y-6">
       {!initialDatasetId ? (
-        <header className="border-b border-[#E4DFD3] pb-5 dark:border-[#2A2A2A]">
-          <h1 className="text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
+        <header className="border-b border-[#E4DFD3] pb-5 dark:border-[#262626]">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#006239] dark:text-[#3ECF8E]">
+            Reporting
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#1F1E1B] dark:text-[#EDEDED]">
             Reports &amp; Exports
           </h1>
           <p className="mt-1 text-sm text-[#5E5A50] dark:text-[#898989]">
@@ -374,7 +377,7 @@ export function ReportsWorkspace({
 
       <form
         onSubmit={(e) => void handleGenerateReport(e)}
-        className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+        className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#262626] dark:bg-[#171717]"
       >
         <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
           Report Builder
@@ -512,7 +515,7 @@ export function ReportsWorkspace({
         </button>
       </form>
 
-      <section className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
+      <section className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#262626] dark:bg-[#171717]">
         <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
           Generated Reports
         </h2>
@@ -520,19 +523,39 @@ export function ReportsWorkspace({
         {loading ? (
           <p className="mt-3 text-sm text-[#5E5A50] dark:text-[#898989]">Loading reports…</p>
         ) : reports.length === 0 ? (
-          <p className="mt-3 text-sm text-[#5E5A50] dark:text-[#898989]">
-            No generated reports yet. Use the Report Builder above to compile a PDF report.
-          </p>
+          <div className="mt-4 rounded-xl border border-dashed border-[#D6D0C2] bg-[#F5F2EB]/60 p-8 text-center dark:border-[#2E2E2E] dark:bg-[#121212]/60">
+            <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-[#E4DFD3] bg-[#F0ECE3] text-[#006239] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#3ECF8E]">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.75}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-5 w-5"
+              >
+                <path d="M5.5 2.75h6.25L15.75 6.75v10a1.5 1.5 0 0 1-1.5 1.5h-8.75a1.5 1.5 0 0 1-1.5-1.5v-12.5a1.5 1.5 0 0 1 1.5-1.5Z" />
+                <path d="M11.75 2.75v4h4M7.25 10.5h5.5M7.25 13.75h4" />
+              </svg>
+            </div>
+            <p className="text-sm text-[#5E5A50] dark:text-[#898989]">
+              No generated reports yet. Use the Report Builder above to compile a PDF report.
+            </p>
+          </div>
         ) : (
-          <ul className="mt-4 divide-y divide-[#E4DFD3] dark:divide-[#2A2A2A]">
+          <ul className="mt-4 divide-y divide-[#E4DFD3] dark:divide-[#262626]">
             {reports.map((report) => (
-              <li key={report.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <li
+                key={report.id}
+                className="-mx-2 flex flex-wrap items-center justify-between gap-3 rounded-lg px-2 py-3 transition-colors hover:bg-[#F0ECE3]/50 dark:hover:bg-[#222222]/50"
+              >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
                       {report.title}
                     </span>
-                    <span className="rounded bg-[#F0ECE3] px-2 py-0.5 text-[11px] font-medium text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]">
+                    <span className="rounded bg-[#F0ECE3] px-2 py-0.5 font-mono text-[11px] font-medium text-[#5E5A50] dark:bg-[#222222] dark:text-[#A1A1A1]">
                       {report.report_type}
                     </span>
                     {report.include_ai_summary ? (
@@ -549,7 +572,7 @@ export function ReportsWorkspace({
                       </span>
                     ) : null}
                   </div>
-                  <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
+                  <p className="mt-1 font-mono text-[11px] text-[#5E5A50] dark:text-[#898989]">
                     Size: {formatBytes(report.file_size_bytes)} · Created:{" "}
                     {new Date(report.created_at).toLocaleString()}
                   </p>
@@ -559,7 +582,7 @@ export function ReportsWorkspace({
                   <button
                     type="button"
                     onClick={() => void handlePreview(report)}
-                    className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004F2E] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
+                    className="rounded-lg border border-[#3ECF8E]/35 bg-[#E6F4EC] px-3 py-1.5 text-xs font-medium text-[#006239] transition-colors hover:bg-[#D5ECDF] dark:bg-[#006239]/15 dark:text-[#3ECF8E] dark:hover:bg-[#006239]/25"
                   >
                     View PDF
                   </button>
