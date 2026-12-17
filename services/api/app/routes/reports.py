@@ -134,7 +134,14 @@ def create_project_report(
             eda=eda_dict,
             experiment=experiment_dict,
         )
-        explanation = explanation_service.explain(scope=scope, grounded_summary=grounded)
+        explanation = explanation_service.explain(
+            scope=scope,
+            grounded_summary=grounded,
+            style=payload.report_style,
+            custom_instructions=payload.custom_prompt,
+            timeout=18.0,
+            max_attempts=2,
+        )
         ai_model = explanation.model_name
         prompt_version = explanation.prompt_version
         executive_summary = {
@@ -165,6 +172,7 @@ def create_project_report(
         experiment=experiment_dict,
         executive_summary=executive_summary,
         package_versions=package_versions,
+        report_style=payload.report_style,
     )
     pdf_bytes = render_report_pdf(report_payload)
     storage_path = f"{user.id}/reports/{report_id}/report.pdf"
@@ -177,6 +185,9 @@ def create_project_report(
         "include_experiment": experiment_dict is not None,
         "include_ai_summary": payload.include_ai_summary,
         "ai_assisted_used": bool(executive_summary and executive_summary.get("is_ai_assisted")),
+        "report_style": payload.report_style,
+        "has_custom_prompt": bool(payload.custom_prompt),
+        "custom_prompt": payload.custom_prompt,
         "package_versions": package_versions,
     }
 

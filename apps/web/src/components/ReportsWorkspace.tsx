@@ -19,8 +19,25 @@ import {
   type ExperimentRecord,
   type Project,
   type ReportRecord,
+  type ReportStyle,
   type ReportType,
 } from "@/lib/api";
+
+const MAX_CUSTOM_PROMPT_LENGTH = 500;
+
+const REPORT_STYLE_OPTIONS: Array<{ value: ReportStyle; label: string }> = [
+  { value: "executive", label: "Executive" },
+  { value: "technical", label: "Technical" },
+  { value: "concise", label: "Concise" },
+  { value: "stakeholder", label: "Stakeholder" },
+];
+
+const REPORT_STYLE_LABELS: Record<ReportStyle, string> = {
+  executive: "Executive",
+  technical: "Technical",
+  concise: "Concise",
+  stakeholder: "Stakeholder",
+};
 
 function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -61,6 +78,8 @@ export function ReportsWorkspace({
   const [includeEda, setIncludeEda] = useState(true);
   const [includeExperiment, setIncludeExperiment] = useState(true);
   const [includeAiSummary, setIncludeAiSummary] = useState(true);
+  const [reportStyle, setReportStyle] = useState<ReportStyle>("executive");
+  const [customPrompt, setCustomPrompt] = useState("");
 
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -214,9 +233,12 @@ export function ReportsWorkspace({
         include_eda: includeEda,
         include_experiment: includeExperiment && Boolean(selectedExperimentId),
         include_ai_summary: includeAiSummary,
+        report_style: reportStyle,
+        custom_prompt: includeAiSummary ? customPrompt.trim() || null : null,
       });
       setReports((prev) => [created, ...prev]);
       setTitle("");
+      setCustomPrompt("");
       setStatusMessage(`Generated PDF report "${created.title}".`);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to generate report.");
@@ -506,6 +528,70 @@ export function ReportsWorkspace({
           </label>
         </div>
 
+        <div className="space-y-3 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-3.5 dark:border-[#262626] dark:bg-[#121212]/60">
+          <div>
+            <span className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+              Summary Style
+            </span>
+            <div
+              role="group"
+              aria-label="Report style preset"
+              className="mt-1.5 flex flex-wrap gap-2"
+            >
+              {REPORT_STYLE_OPTIONS.map((option) => {
+                const isActive = reportStyle === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    aria-pressed={isActive}
+                    disabled={!includeAiSummary}
+                    onClick={() => setReportStyle(option.value)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isActive
+                        ? "border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                        : "border-[#E4DFD3] bg-[#F0ECE3] text-[#5E5A50] hover:border-[#D6D0C2] hover:text-[#1F1E1B] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#A1A1A1] dark:hover:border-[#3A3A3A] dark:hover:text-[#EDEDED]"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="report-custom-prompt"
+                className="text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+              >
+                Custom Instructions (optional)
+              </label>
+              <span className="font-mono text-[11px] tabular-nums text-[#5E5A50] dark:text-[#898989]">
+                {customPrompt.length} / {MAX_CUSTOM_PROMPT_LENGTH}
+              </span>
+            </div>
+            <textarea
+              id="report-custom-prompt"
+              rows={2}
+              maxLength={MAX_CUSTOM_PROMPT_LENGTH}
+              value={customPrompt}
+              disabled={!includeAiSummary}
+              onChange={(e) => setCustomPrompt(e.target.value)}
+              placeholder="Optional: e.g. Focus on churn risk drivers for non-technical stakeholders; keep bullets brief."
+              className="mt-1.5 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-2 text-sm text-[#1F1E1B] placeholder:text-[#5E5A50]/70 disabled:cursor-not-allowed disabled:opacity-50 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:placeholder:text-[#898989]"
+            />
+          </div>
+
+          {!includeAiSummary ? (
+            <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
+              Enable Grounded AI-Assisted Executive Summary above to apply custom style or prompt
+              instructions.
+            </p>
+          ) : null}
+        </div>
+
         <button
           type="submit"
           disabled={generating || !selectedProjectId || !selectedDatasetId}
@@ -569,6 +655,17 @@ export function ReportsWorkspace({
                         {report.sections_json.ai_assisted_used
                           ? "AI-Assisted"
                           : "Deterministic Fallback"}
+                      </span>
+                    ) : null}
+                    {report.sections_json.report_style &&
+                    report.sections_json.report_style in REPORT_STYLE_LABELS ? (
+                      <span className="rounded border border-[#E4DFD3] bg-[#F0ECE3] px-2 py-0.5 text-[11px] font-medium text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#A1A1A1]">
+                        {REPORT_STYLE_LABELS[report.sections_json.report_style]}
+                      </span>
+                    ) : null}
+                    {report.sections_json.has_custom_prompt ? (
+                      <span className="rounded border border-[#3ECF8E]/30 bg-[#E6F4EC] px-2 py-0.5 text-[11px] font-medium text-[#006239] dark:border-[#3ECF8E]/25 dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                        Custom Prompt
                       </span>
                     ) : null}
                   </div>

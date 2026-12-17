@@ -242,11 +242,13 @@ def test_deterministic_report_and_pdf_render_exact_stored_results() -> None:
             "caveats": ["Correlation does not imply causation."],
         },
         package_versions=versions,
+        report_style="technical",
     )
 
     assert payload["dataset"]["id"] == "11111111-1111-1111-1111-111111111111"
     assert payload["experiment"]["random_seed"] == 42
     assert payload["package_versions"] == versions
+    assert payload["report_style"] == "technical"
 
     pdf_bytes = render_report_pdf(payload)
     assert pdf_bytes.startswith(b"%PDF-1.4")
@@ -256,6 +258,8 @@ def test_deterministic_report_and_pdf_render_exact_stored_results() -> None:
         m.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\")
         for m in re.findall(r"\(((?:\\.|[^\\()])*)\) Tj", decoded)
     )
+    assert "Style: Technical" in extracted
+    assert "Summary Style: Technical" in extracted
     assert "AI-Assisted Executive Summary" in extracted
     assert "AI-Assisted Explanation (Grounded in Computed Results)" in extracted
     assert "Zelphi Report" in extracted

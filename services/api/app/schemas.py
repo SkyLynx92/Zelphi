@@ -1,6 +1,7 @@
 """Shared Pydantic request, response, and error schemas for the API."""
 
 import math
+import re
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -553,6 +554,7 @@ class PredictResponse(BaseModel):
 
 ExplanationScope = Literal["profile", "eda", "experiment", "dataset_overview"]
 ReportType = Literal["full", "profile_eda", "experiment"]
+ReportStyle = Literal["executive", "technical", "concise", "stakeholder"]
 
 
 class ExplanationRequest(BaseModel):
@@ -616,6 +618,8 @@ class ReportCreateRequest(BaseModel):
     include_eda: bool = True
     include_experiment: bool = True
     include_ai_summary: bool = True
+    report_style: ReportStyle = "executive"
+    custom_prompt: str | None = Field(default=None, max_length=500)
 
     @field_validator("title")
     @classmethod
@@ -625,6 +629,23 @@ class ReportCreateRequest(BaseModel):
             return None
         trimmed = value.strip()
         return trimmed or None
+
+    @field_validator("custom_prompt", mode="before")
+    @classmethod
+    def normalize_custom_prompt(cls, value: Any) -> Any:
+        """Strip ASCII control chars, normalize whitespace, collapse blank strings to None."""
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return value
+        normalized = re.sub(r"[\r\n\t]+", " ", value)
+        normalized = re.sub(r"[\x00-\x1f\x7f]", "", normalized)
+        normalized = normalized.strip()
+        if not normalized:
+            return None
+        if len(normalized) > 500:
+            raise ValueError("custom_prompt must be at most 500 characters.")
+        return normalized
 
 
 class ReportResponse(BaseModel):

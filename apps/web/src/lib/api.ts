@@ -1848,6 +1848,7 @@ export async function predictBatchWithExperiment(
 
 export type ExplanationScope = "profile" | "eda" | "experiment" | "dataset_overview";
 export type ReportType = "full" | "profile_eda" | "experiment";
+export type ReportStyle = "executive" | "technical" | "concise" | "stakeholder";
 
 export interface ExplanationRequestInput {
   scope: ExplanationScope;
@@ -1882,6 +1883,8 @@ export interface ReportCreateInput {
   include_eda?: boolean;
   include_experiment?: boolean;
   include_ai_summary?: boolean;
+  report_style?: ReportStyle;
+  custom_prompt?: string | null;
 }
 
 export interface ReportRecord {
@@ -1898,6 +1901,9 @@ export interface ReportRecord {
     include_experiment?: boolean;
     include_ai_summary?: boolean;
     ai_assisted_used?: boolean;
+    report_style?: ReportStyle | null;
+    has_custom_prompt?: boolean;
+    custom_prompt?: string | null;
     package_versions?: Record<string, string>;
   };
   storage_path: string;

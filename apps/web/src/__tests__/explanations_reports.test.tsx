@@ -739,4 +739,153 @@ describe("Milestone 6 explanations, reports, and model export security", () => {
       );
     });
   });
+
+  it("supports report style presets, 500-char custom prompt counter, disabled state, and report style badges", async () => {
+    let submittedBody: Record<string, unknown> | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/v1/projects") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "proj-1",
+                owner_id: "u",
+                name: "Churn Project",
+                description: null,
+                created_at: "2026-12-05T09:00:00Z",
+                updated_at: "2026-12-05T09:00:00Z",
+                archived_at: null,
+              },
+            ],
+            limit: 50,
+            offset: 0,
+            count: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/reports") && method === "GET") {
+        return new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/v1/projects/proj-1/datasets")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "ds-1",
+                project_id: "proj-1",
+                owner_id: "u",
+                name: "churn.csv",
+                storage_path: "u/ds-1/churn.csv",
+                file_type: "csv",
+                file_size_bytes: 1024,
+                row_count: 100,
+                column_count: 4,
+                schema_json: null,
+                status: "ready",
+                created_at: "2026-12-05T09:00:00Z",
+              },
+            ],
+            limit: 50,
+            offset: 0,
+            count: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/datasets/ds-1/experiments")) {
+        return new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/v1/projects/proj-1/reports") && method === "POST") {
+        submittedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            id: "rep-styled-1",
+            project_id: "proj-1",
+            dataset_id: "ds-1",
+            experiment_id: null,
+            owner_id: MOCK_USER.id,
+            title: "Technical Summary Report",
+            report_type: "full",
+            sections_json: {
+              ai_assisted_used: true,
+              report_style: submittedBody.report_style,
+              has_custom_prompt: Boolean(submittedBody.custom_prompt),
+              custom_prompt: submittedBody.custom_prompt,
+            },
+            storage_path: "u/reports/rep-styled-1/report.pdf",
+            content_type: "application/pdf",
+            file_size_bytes: 2400,
+            include_ai_summary: true,
+            ai_model: "openai/gpt-oss-20b",
+            prompt_version: "v1.0.0",
+            created_at: "2026-12-05T10:00:00Z",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    renderWithAuth(<ReportsWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Generate PDF Report" })).toBeEnabled();
+    });
+
+    const styleGroup = screen.getByRole("group", { name: "Report style preset" });
+    const executiveBtn = within(styleGroup).getByRole("button", { name: "Executive" });
+    const technicalBtn = within(styleGroup).getByRole("button", { name: "Technical" });
+    expect(executiveBtn).toHaveAttribute("aria-pressed", "true");
+    expect(technicalBtn).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(technicalBtn);
+    expect(technicalBtn).toHaveAttribute("aria-pressed", "true");
+
+    const promptInput = screen.getByLabelText("Custom Instructions (optional)");
+    expect(screen.getByText("0 / 500")).toBeInTheDocument();
+    fireEvent.change(promptInput, { target: { value: "Focus on precision vs recall tradeoffs." } });
+    expect(screen.getByText("39 / 500")).toBeInTheDocument();
+
+    // Unchecking Include AI summary disables preset chips + prompt textarea and shows hint
+    const aiCheckbox = screen.getByLabelText(/Include Grounded AI-Assisted Executive Summary/i);
+    fireEvent.click(aiCheckbox);
+    expect(technicalBtn).toBeDisabled();
+    expect(promptInput).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Enable Grounded AI-Assisted Executive Summary above to apply custom style or prompt instructions.",
+      ),
+    ).toBeInTheDocument();
+
+    // Re-check and submit
+    fireEvent.click(aiCheckbox);
+    expect(technicalBtn).toBeEnabled();
+    expect(promptInput).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate PDF Report" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Technical Summary Report")).toBeInTheDocument();
+    });
+
+    expect(submittedBody).toMatchObject({
+      report_style: "technical",
+      custom_prompt: "Focus on precision vs recall tradeoffs.",
+    });
+
+    const reportItem = screen.getByText("Technical Summary Report").closest("li");
+    expect(reportItem).not.toBeNull();
+    expect(within(reportItem!).getByText("Technical")).toBeInTheDocument();
+    expect(within(reportItem!).getByText("Custom Prompt")).toBeInTheDocument();
+  });
 });

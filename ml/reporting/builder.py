@@ -386,6 +386,7 @@ def build_deterministic_report_payload(
     executive_summary: dict[str, Any] | None = None,
     package_versions: dict[str, str] | None = None,
     generated_at: datetime | None = None,
+    report_style: str | None = None,
 ) -> dict[str, Any]:
     """Build the canonical deterministic report payload matching stored backend outputs."""
     timestamp = (generated_at or datetime.now(UTC)).isoformat()
@@ -395,6 +396,7 @@ def build_deterministic_report_payload(
         "report_id": report_id,
         "title": title,
         "report_type": report_type,
+        "report_style": report_style,
         "generated_at": timestamp,
         "project": {
             "id": str(project.get("id", "")),

@@ -173,6 +173,23 @@ def _format_scalar(value: Any) -> str:
     return str(value)
 
 
+_REPORT_STYLE_LABELS: dict[str, str] = {
+    "executive": "Executive",
+    "technical": "Technical",
+    "concise": "Concise",
+    "stakeholder": "Stakeholder",
+}
+
+
+def _resolve_style_label(raw_style: Any) -> str | None:
+    if not isinstance(raw_style, str):
+        return None
+    cleaned = raw_style.strip()
+    if not cleaned:
+        return None
+    return _REPORT_STYLE_LABELS.get(cleaned.lower(), cleaned.title())
+
+
 def render_report_pdf(report_payload: dict[str, Any]) -> bytes:
     """Render a deterministic Zelphi report payload as PDF 1.4 bytes."""
     canvas = _PdfCanvas()
@@ -181,14 +198,17 @@ def render_report_pdf(report_payload: dict[str, Any]) -> bytes:
     project = report_payload.get("project") or {}
     dataset = report_payload.get("dataset") or {}
     versions = report_payload.get("package_versions") or {}
+    style_label = _resolve_style_label(report_payload.get("report_style"))
 
     canvas.add_heading(title, size=16)
-    canvas.add_paragraph(
-        f"Report ID: {report_payload.get('report_id', 'N/A')} | "
-        f"Type: {report_payload.get('report_type', 'full')} | "
-        f"Generated (UTC): {report_payload.get('generated_at', 'N/A')}",
-        size=9,
-    )
+    meta_parts = [
+        f"Report ID: {report_payload.get('report_id', 'N/A')}",
+        f"Type: {report_payload.get('report_type', 'full')}",
+    ]
+    if style_label:
+        meta_parts.append(f"Style: {style_label}")
+    meta_parts.append(f"Generated (UTC): {report_payload.get('generated_at', 'N/A')}")
+    canvas.add_paragraph(" | ".join(meta_parts), size=9)
     canvas.add_paragraph(
         f"Project: {project.get('name', 'N/A')} ({project.get('id', 'N/A')})",
         size=10,
@@ -220,6 +240,8 @@ def render_report_pdf(report_payload: dict[str, Any]) -> bytes:
             else "Deterministic Fallback Summary (Computed Without AI)"
         )
         canvas.add_paragraph(attribution, size=9, bold=True)
+        if style_label and is_ai:
+            canvas.add_paragraph(f"Summary Style: {style_label}", size=9)
         narrative = str(exec_summary.get("narrative") or "").strip()
         if narrative:
             canvas.add_paragraph(narrative, size=10)
