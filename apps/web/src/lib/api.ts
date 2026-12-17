@@ -1221,6 +1221,124 @@ export async function exportClusteredCsv(
   };
 }
 
+export type AnomalyContamination = "auto" | number;
+
+export type AnomalyRunRequestInput = {
+  preprocessing_config_id?: string | null;
+  selected_features?: string[] | null;
+  contamination?: AnomalyContamination;
+  numeric_scaling?: "standard" | "minmax" | "robust";
+  random_seed?: number;
+};
+
+export type AnomalyPointItem = {
+  x: number;
+  y: number;
+  is_anomaly: boolean;
+  anomaly_score: number;
+  row_index: number;
+};
+
+export type AnomalyFeatureDeviationItem = {
+  feature: string;
+  anomaly_mean: number;
+  inlier_mean: number;
+  z_shift: number;
+  direction: "higher" | "lower";
+};
+
+export type AnomalyTopRowItem = {
+  rank: number;
+  row_index: number;
+  anomaly_score: number;
+  values: Record<string, string | number | boolean | null>;
+};
+
+export type AnomalyRunResponse = {
+  dataset_id: string;
+  contamination: AnomalyContamination;
+  row_count: number;
+  anomaly_count: number;
+  anomaly_rate_pct: number;
+  score_threshold: number;
+  max_anomaly_score: number;
+  min_anomaly_score: number;
+  sampled_for_scatter: boolean;
+  scatter_point_count: number;
+  feature_count: number;
+  numeric_features: string[];
+  categorical_features: string[];
+  display_columns: string[];
+  explained_variance_ratio: number[];
+  feature_deviations: AnomalyFeatureDeviationItem[];
+  top_anomalies: AnomalyTopRowItem[];
+  points: AnomalyPointItem[];
+  warnings: string[];
+  random_seed: number;
+};
+
+export async function runDatasetAnomalyDetection(
+  accessToken: string,
+  datasetId: string,
+  input: AnomalyRunRequestInput,
+): Promise<AnomalyRunResponse> {
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/anomaly/run`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(
+      response,
+      `Failed to run anomaly detection (HTTP ${response.status}).`,
+    );
+  }
+
+  return (await response.json()) as AnomalyRunResponse;
+}
+
+export async function exportAnomalyCsv(
+  accessToken: string,
+  datasetId: string,
+  input: AnomalyRunRequestInput,
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/datasets/${datasetId}/anomaly/export-csv`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "text/csv",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(
+      response,
+      `Failed to export anomaly CSV (HTTP ${response.status}).`,
+    );
+  }
+
+  return {
+    blob: await response.blob(),
+    filename: parseContentDispositionFilename(
+      response.headers.get("Content-Disposition"),
+      `dataset_${datasetId}_anomalies.csv`,
+    ),
+  };
+}
+
 export type TaskType = "classification" | "regression";
 
 export type TargetInspectResponse = {

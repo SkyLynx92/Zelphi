@@ -1,5 +1,6 @@
 """Shared Pydantic request, response, and error schemas for the API."""
 
+import math
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -727,5 +728,105 @@ class ClusteringRunResponse(BaseModel):
     explained_variance_ratio: list[float]
     clusters: list[ClusterProfileItem]
     points: list[ClusterPointItem]
+    warnings: list[str]
+    random_seed: int
+
+
+class AnomalyRunRequest(BaseModel):
+    """Configuration payload to run on-demand IsolationForest + 2D SVD anomaly detection."""
+
+    preprocessing_config_id: UUID | None = None
+    selected_features: list[str] | None = None
+    contamination: Literal["auto"] | float = "auto"
+    numeric_scaling: Literal["standard", "minmax", "robust"] = "robust"
+    random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
+
+    @field_validator("selected_features")
+    @classmethod
+    def normalize_selected_features(cls, value: list[str] | None) -> list[str] | None:
+        """Trim and deduplicate selected feature column names while preserving order."""
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            item = raw.strip()
+            if item and item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        return cleaned or None
+
+    @field_validator("contamination", mode="before")
+    @classmethod
+    def validate_contamination(cls, value: Any) -> Literal["auto"] | float:
+        """Accept 'auto' or finite float contamination strictly within [0.01, 0.25]."""
+        if isinstance(value, bool):
+            raise ValueError("contamination must be 'auto' or a float between 0.01 and 0.25.")
+        if isinstance(value, str):
+            trimmed = value.strip().lower()
+            if trimmed == "auto":
+                return "auto"
+            raise ValueError("contamination string value must be 'auto'.")
+        try:
+            rate = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "contamination must be 'auto' or a float between 0.01 and 0.25."
+            ) from exc
+        if math.isnan(rate) or math.isinf(rate) or rate < 0.01 or rate > 0.25:
+            raise ValueError("contamination must be between 0.01 and 0.25.")
+        return rate
+
+
+class AnomalyPointItem(BaseModel):
+    """Capped 2D TruncatedSVD scatter point labeled by anomaly flag and score."""
+
+    x: float
+    y: float
+    is_anomaly: bool
+    anomaly_score: float
+    row_index: int
+
+
+class AnomalyFeatureDeviationItem(BaseModel):
+    """Standardized anomaly-vs-inlier shift summary for a numeric feature."""
+
+    feature: str
+    anomaly_mean: float
+    inlier_mean: float
+    z_shift: float
+    direction: Literal["higher", "lower"]
+
+
+class AnomalyTopRowItem(BaseModel):
+    """Flagged anomalous row ranked by score with compact cleaned feature values."""
+
+    rank: int
+    row_index: int
+    anomaly_score: float
+    values: dict[str, str | float | int | bool | None]
+
+
+class AnomalyRunResponse(BaseModel):
+    """Structured result for on-demand dataset anomaly detection and 2D projection."""
+
+    dataset_id: UUID
+    contamination: Literal["auto"] | float
+    row_count: int
+    anomaly_count: int
+    anomaly_rate_pct: float
+    score_threshold: float
+    max_anomaly_score: float
+    min_anomaly_score: float
+    sampled_for_scatter: bool
+    scatter_point_count: int
+    feature_count: int
+    numeric_features: list[str]
+    categorical_features: list[str]
+    display_columns: list[str]
+    explained_variance_ratio: list[float]
+    feature_deviations: list[AnomalyFeatureDeviationItem]
+    top_anomalies: list[AnomalyTopRowItem]
+    points: list[AnomalyPointItem]
     warnings: list[str]
     random_seed: int

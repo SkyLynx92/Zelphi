@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { useAuth } from "@/components/AuthProvider";
+import { DatasetAnomalyPanel } from "@/components/DatasetAnomalyPanel";
 import { DatasetClusteringPanel } from "@/components/DatasetClusteringPanel";
 import { DatasetEdaPanel } from "@/components/DatasetEdaPanel";
 import { DatasetModelLabPanel } from "@/components/DatasetModelLabPanel";
@@ -46,10 +47,13 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
     | "profile"
     | "eda"
     | "preprocessing"
-    | "clustering"
+    | "unsupervised"
     | "model_lab"
     | "reports"
   >("preview");
+  const [unsupervisedMode, setUnsupervisedMode] = useState<"clustering" | "anomaly">(
+    "clustering",
+  );
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [savingCol, setSavingCol] = useState<string | null>(null);
@@ -299,15 +303,15 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeTab === "clustering"}
-                onClick={() => setActiveTab("clustering")}
+                aria-selected={activeTab === "unsupervised"}
+                onClick={() => setActiveTab("unsupervised")}
                 className={`shrink-0 whitespace-nowrap -mb-px border-b-2 px-3 py-2 text-xs font-medium transition-colors sm:text-sm ${
-                  activeTab === "clustering"
+                  activeTab === "unsupervised"
                     ? "border-[#006239] text-[#006239] dark:border-[#3ECF8E] dark:text-[#EDEDED]"
                     : "border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
                 }`}
               >
-                Clustering
+                Unsupervised
               </button>
               <button
                 type="button"
@@ -488,12 +492,55 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
               accessToken={accessToken}
               columns={columns}
             />
-          ) : activeTab === "clustering" ? (
-            <DatasetClusteringPanel
-              datasetId={datasetId}
-              accessToken={accessToken}
-              columns={columns}
-            />
+          ) : activeTab === "unsupervised" ? (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div
+                  role="group"
+                  aria-label="Unsupervised analysis mode"
+                  className="inline-flex rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#262626] dark:bg-[#222222]"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={unsupervisedMode === "clustering"}
+                    onClick={() => setUnsupervisedMode("clustering")}
+                    className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                      unsupervisedMode === "clustering"
+                        ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                        : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-[#EDEDED]"
+                    }`}
+                  >
+                    Clustering
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={unsupervisedMode === "anomaly"}
+                    onClick={() => setUnsupervisedMode("anomaly")}
+                    className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                      unsupervisedMode === "anomaly"
+                        ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                        : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-[#EDEDED]"
+                    }`}
+                  >
+                    Anomaly Detection
+                  </button>
+                </div>
+              </div>
+
+              {unsupervisedMode === "clustering" ? (
+                <DatasetClusteringPanel
+                  datasetId={datasetId}
+                  accessToken={accessToken}
+                  columns={columns}
+                />
+              ) : (
+                <DatasetAnomalyPanel
+                  datasetId={datasetId}
+                  accessToken={accessToken}
+                  columns={columns}
+                />
+              )}
+            </div>
           ) : activeTab === "model_lab" ? (
             <DatasetModelLabPanel
               datasetId={datasetId}
