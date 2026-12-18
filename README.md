@@ -27,7 +27,7 @@ Zelphi is a web-first data science and baseline AutoML workspace that turns uplo
 [FastAPI API + Worker (Render / Docker)]
    |-- Auth & ACL (Supabase JWT + RLS forwarding)
    |-- Pluggable Rate Limiter (single-instance in-memory / Redis RateLimitBackend)
-   |-- Deterministic ML Pipeline (ml/: IO, Profiling, EDA, Preprocessing, Training, PDF/CSV)
+   |-- Deterministic ML Pipeline (ml/: IO, Profiling, EDA, Preprocessing, Clustering, Anomaly, Drift, Training, PDF/CSV)
    |-- Server-Side AI Explanations (ai_explanations.py -> Groq API + deterministic fallback)
           |
           +--> [Supabase PostgreSQL (RLS) + Private Storage ('datasets', 'dataforge-artifacts')]
@@ -39,7 +39,7 @@ Zelphi is a web-first data science and baseline AutoML workspace that turns uplo
 |---|---|---|
 | Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS, Recharts | Workspace UI, interactive charts, reports & exports |
 | Backend API | FastAPI, Pydantic v2, httpx, Uvicorn | Auth, validation, rate limiting, orchestration, AI explanation client |
-| Data & ML | Pandas, NumPy, scikit-learn, openpyxl, joblib | Validation, profiling, EDA, ColumnTransformer pipelines, training |
+| Data & ML | Pandas, NumPy, SciPy, scikit-learn, openpyxl, joblib | Validation, profiling, EDA, ColumnTransformer pipelines, clustering, anomaly & drift, training |
 | Reporting | Pure-Python PDF 1.4 renderer (`ml/reporting/pdf.py`) | Deterministic multi-page PDF reports & CSV/JSON exports |
 | Auth, DB & Storage | Supabase (PostgreSQL + RLS + Auth + Storage) | Owner-scoped persistence and private file/artifact buckets |
 | AI Explanations | Groq OpenAI-compatible API (`openai/gpt-oss-20b`) | Server-side grounded explanations via `ExplanationService` with non-AI fallback |
@@ -47,14 +47,15 @@ Zelphi is a web-first data science and baseline AutoML workspace that turns uplo
 
 ## Implemented Features
 
-- **Projects & Auth:** Supabase Auth sign-in/sign-up with email verification (`/auth/confirm`, PKCE flow, resend confirmation, anti-enumeration signup handling), GitHub OAuth (`/auth/callback`), silent single-flight token refresh with automatic `401` retry, project create/list/rename/archive/delete (with cascading Supabase Storage cleanup), and strict per-user PostgreSQL Row Level Security.
+- **Projects & Auth:** Supabase Auth sign-in/sign-up with email verification (`/auth/confirm`, PKCE flow, resend confirmation, anti-enumeration signup handling), GitHub OAuth (`/auth/callback`), standalone `/auth` screen with password reset (`/auth/reset-password`), silent single-flight token refresh with automatic `401` retry, project create/list/rename/archive/delete (with cascading Supabase Storage cleanup), and strict per-user PostgreSQL Row Level Security.
 - **Dataset Ingestion & Schema Inspection:** Bounded `.csv`/`.xlsx` validation (up to 5,000 rows, max 10 MB, extension, binary/ZIP checks, macro `vbaProject.bin` rejection), immutable private storage, paginated preview, and semantic type overrides.
 - **Profiling & Guided EDA:** Background jobs (`queued`/`running`/`succeeded`/`failed`) computing missingness, duplicates, quantiles, IQR outliers, histograms, box plots, categorical bars, Pearson correlation matrices, scatter plots, and time trends.
 - **Cleaning, Preprocessing & On-Demand Cleaned CSV Export:** Reproducible `ColumnTransformer` pipelines fitted strictly on training data (drop columns/duplicates, numeric/categorical imputation, scaling, one-hot/ordinal encoding, IQR outlier handling), train/test preview, versioned config persistence, and streaming Cleaned CSV exports preserving human-readable columns.
+- **Unsupervised Learning (`Unsupervised` tab):** On-demand Unsupervised Clustering (`MiniBatchKMeans` with fixed `k` or Auto `k=2–6` silhouette scan, 2D `TruncatedSVD` scatter projection, per-cluster profiles, and labeled CSV export) alongside Anomaly Detection (`IsolationForest` + 2D `TruncatedSVD`, standardized feature deviations, top-anomalies inspection, and anomaly CSV export).
 - **Model Lab, K-Fold CV & Experiments Hub:** Target suitability and leakage inspection, supervised classification & regression training (`Dummy`, `LogisticRegression`/`Ridge`, `SGDClassifier`, `ElasticNet`, `RandomForest`, `ExtraTrees`, `HistGradientBoosting`), optional sequential K-Fold Cross-Validation (`3-Fold CV` / `5-Fold CV`), held-out metrics, Global Feature Importances, confusion matrix/residual plots, stale-experiment recovery, and cross-project comparison in the Experiments Hub (`/experiments`).
-- **Interactive Inference Playground (`/playground`):** Live Single-Row inference with auto-generated defaults, local Prediction Drivers, and Batch CSV scoring (up to 5,000 rows via chunked streaming with 20-row in-app preview).
-- **Groq AI Insights, Reports & Exports:** Server-side grounded explanations via `AI_PROVIDER=groq` (including CV metrics and top feature importances) with deterministic fallback, multi-page PDF reports in private Storage, CSV/JSON exports, and `.joblib` model export.
-- **Reliability, Theme & Hardening:** Warm Alabaster light mode and Supabase matte dark mode, Render cold-start wake-up UX with automatic `/health` retry, per-user and public IP rate limiting, security headers, restricted CORS, and a downloadable demo dataset (`customer_churn_demo.csv`).
+- **Interactive Inference Playground (`/playground`) & Batch Drift Observability:** Live Single-Row inference with auto-generated defaults and local Prediction Drivers, plus Batch CSV scoring (up to 5,000 rows via chunked streaming with 20-row in-app preview) paired with sequential Data & Prediction Drift Observability (10-bin quantile PSI, asymptotic KS-test, unseen-category detection, missingness spikes, and expandable Baseline vs. Batch charts).
+- **Groq AI Insights, Styled PDF Reports & Exports:** Server-side grounded explanations via `AI_PROVIDER=groq` (including CV metrics and top feature importances) with deterministic fallback, multi-page PDF reports with style presets (`Executive`, `Technical`, `Concise`, `Stakeholder`) and delimited optional custom prompt instructions in private Storage, CSV/JSON exports, and `.joblib` model export.
+- **Public Site, Dual Theme & Hardening:** Layered public landing site (`/`, `/features/[slug]`, `/architecture`), redesigned Matte Dark (`#121212`/`#171717`) and Warm Alabaster (`#F5F2EB`/`#FCFBF8`) workspace shell, Render cold-start wake-up UX with automatic `/health` retry, per-user and public IP rate limiting, security headers, restricted CORS, and a downloadable demo dataset (`customer_churn_demo.csv`).
 
 ## Repository Structure
 
@@ -64,7 +65,7 @@ Zelphi/
 ├── services/
 │   ├── api/                      # FastAPI routes, repositories, rate limiter, AI service, tests
 │   └── worker/                   # Background job runner
-├── ml/                           # Deterministic IO, profiling, EDA, preprocessing, training, reporting
+├── ml/                           # Deterministic IO, profiling, EDA, preprocessing, clustering, anomaly, drift, training, reporting
 ├── supabase/migrations/          # 7 versioned SQL schema, Storage, and RLS migrations
 ├── tests/
 │   ├── integration/              # Live Supabase RLS & storage integration tests
@@ -151,7 +152,7 @@ Explore the live production deployment at **[https://zelphi-workspace.vercel.app
 ## Known Limitations & Resource Limits
 
 - **Single-instance rate limiting & worker:** Default `InMemorySlidingWindowRateLimiter` and `ThreadPoolExecutor` worker run in-process; scale horizontally by plugging a Redis-backed `RateLimitBackend` and an external job queue.
-- **Scale bounds:** Default `10 MB` upload cap (`MAX_UPLOAD_MB`), `100,000` max rows (`MAX_DATASET_ROWS`) / `200` max columns (`MAX_DATASET_COLUMNS`), and `50,000`-row deterministic sampling (`RANDOM_SEED`) for interactive EDA (`MAX_ROWS_FOR_INTERACTIVE_EDA`) and ML training (`MAX_TRAINING_ROWS`) so single-instance Free-tier deployments stay within memory limits.
+- **Scale bounds:** Default `10 MB` upload cap (`MAX_UPLOAD_MB`), `5,000` max rows (`MAX_DATASET_ROWS`) / `200` max columns (`MAX_DATASET_COLUMNS`), and bounded 5,000-row batch inference/unsupervised/drift caps (`RANDOM_SEED`) so single-instance Free-tier deployments stay within memory limits.
 - **PDF visualization scope:** Pure-Python PDF reports embed exact computed metrics, correlation summaries, and AI/fallback narrative without external C libraries; chart image rasterization is deferred.
 
 ## Milestone Status

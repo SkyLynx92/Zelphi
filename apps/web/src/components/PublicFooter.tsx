@@ -29,7 +29,7 @@ export function PublicFooter() {
     <footer className="border-t border-[#E4DFD3] bg-[#EFECE4] dark:border-[#262626] dark:bg-[#171717]">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6 text-xs text-[#5E5A50] dark:text-[#898989] lg:px-8">
         <div className="flex items-center gap-2.5">
-          <span className="font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">Zelphi v1.1.0</span>
+          <span className="font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">Zelphi v1.2.0</span>
           <span>·</span>
           <span>Beyond Data. Into Intelligence.</span>
         </div>

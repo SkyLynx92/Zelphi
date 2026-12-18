@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Zelphi API"
-    app_version: str = "1.1.0"
+    app_version: str = "1.2.0"
     app_env: Literal["development", "test", "production"] = "development"
     cors_origins: str = ",".join(DEFAULT_CORS_ORIGINS)
 

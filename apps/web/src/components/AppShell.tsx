@@ -168,7 +168,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               </Link>
               <span className="shrink-0 rounded-md bg-[#F0ECE3] px-2 py-0.5 text-xs font-medium text-[#5E5A50] dark:bg-[#222222] dark:text-[#A1A1A1]">
-                v1.1.0
+                v1.2.0
               </span>
             </div>
 

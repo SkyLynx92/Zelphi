@@ -76,14 +76,14 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "UNSUPERVISED",
     title: "Unsupervised Clustering & 2D SVD",
     shortSummary:
-      "Segment unlabeled records with MiniBatchKMeans, Auto k=2–6 scan, and 2D projections.",
-    headline: "Discover natural cohorts in unlabeled tabular data with zero database friction.",
+      "Segment records with MiniBatchKMeans or flag outliers with IsolationForest and 2D SVD.",
+    headline: "Discover natural cohorts and isolate anomalies in unlabeled tabular data.",
     description:
-      "Run on-demand MiniBatchKMeans clustering across any cleaned or raw feature set with fixed k or automated silhouette-based k selection (2–6), inspect per-cluster centroids, and download cluster-labeled CSVs.",
+      "Inside the Unsupervised tab, run on-demand MiniBatchKMeans clustering (fixed k or Auto k=2–6 scan) or IsolationForest anomaly detection with 2D TruncatedSVD scatter projections, feature deviation shifts, and CSV exports.",
     highlights: [
-      "Fixed k (2–8) or Auto (2–6) cluster scan comparing inertia and sampled silhouette scores.",
-      "Interactive 2D TruncatedSVD scatter projection with dark/light-aware tooltips and cluster filtering.",
-      "Readable per-cluster numeric means, top categorical modes, and one-click CSV export with cluster assignments.",
+      "Clustering: fixed k (2–8) or Auto (2–6) scan comparing inertia and sampled silhouette scores with cluster profiles.",
+      "Anomaly Detection: sparse IsolationForest scoring with top-anomaly rows and standardized feature deviations.",
+      "Interactive 2D TruncatedSVD scatter projections and one-click labeled CSV exports.",
     ],
     previewType: "clustering",
   },
@@ -93,14 +93,14 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "INFERENCE",
     title: "Live Inference Playground",
     shortSummary:
-      "Score single records with class probability bars or preview batch CSV predictions up to 5,000 rows.",
-    headline: "Put any trained pipeline into interactive testing immediately after training completes.",
+      "Score single records or 5,000-row CSV batches with automatic Data & Prediction Drift checks.",
+    headline: "Test any trained pipeline live and monitor batch inputs for distribution drift.",
     description:
-      "Pick any succeeded experiment to auto-generate typed input forms from the saved preprocessing pipeline, inspect local prediction drivers and class probabilities, or score up to 5,000 CSV rows at once.",
+      "Pick any succeeded experiment to auto-generate typed input forms from the saved pipeline, inspect local prediction drivers, or score up to 5,000 CSV rows paired with automatic Baseline vs. Batch drift checks.",
     highlights: [
       "Single-Row mode builds numeric and dropdown inputs directly from saved imputer defaults and encoder categories.",
-      "Per-prediction Top Prediction Drivers explain which feature pushed each score up or down.",
-      "Batch CSV mode scores up to 5,000 rows, previews the first 20 scored rows in-app, and exports full predictions.",
+      "Batch CSV mode scores up to 5,000 rows, previews the first 20 rows in-app, and exports full predictions.",
+      "Sequential Data & Prediction Drift Observability computes PSI, asymptotic KS-tests, unseen categories, and Baseline vs. Batch charts.",
     ],
     previewType: "playground",
   },
@@ -110,14 +110,14 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "EXPLAINABILITY",
     title: "Explainability & Printable PDF Reports",
     shortSummary:
-      "Surface top feature importances, local prediction drivers, and structured PDF/CSV/JSON exports.",
-    headline: "Turn experiments into transparent, shareable evidence for stakeholders.",
+      "Surface top feature importances and compile PDF reports with style presets and custom prompts.",
+    headline: "Turn experiments into transparent, tailored PDF reports and exports.",
     description:
-      "Inspect global Top Feature Importances across tree, linear, and boosted estimators, generate grounded AI experiment summaries, and compile structured multi-section PDF reports with CSV and JSON downloads.",
+      "Inspect global Top Feature Importances across estimators, guide grounded AI PDF summaries with style presets or custom instructions, and download deterministic multi-section PDF, CSV, and JSON artifacts.",
     highlights: [
       "Unified global feature importance extraction (impurity, coefficients, or held-out permutation importance).",
-      "Inline PDF report preview, one-click download, and owner-scoped report management across projects.",
-      "Safe CSV and JSON metric exports with spreadsheet formula-injection sanitization.",
+      "Executive, Technical, Concise, and Stakeholder PDF style presets plus optional grounded custom prompt steering.",
+      "Inline PDF preview, one-click download, and formula-sanitized CSV/JSON metric exports across projects.",
     ],
     previewType: "reports",
   },

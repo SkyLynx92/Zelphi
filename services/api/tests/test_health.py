@@ -25,7 +25,7 @@ def test_root_health_returns_ok() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "Zelphi API"
-    assert payload["version"] == "1.1.0"
+    assert payload["version"] == "1.2.0"
     assert payload["environment"] == "test"
     datetime.fromisoformat(payload["timestamp"])
     assert response.headers.get("X-Request-ID")
@@ -40,7 +40,7 @@ def test_v1_health_returns_ok() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "Zelphi API"
-    assert payload["version"] == "1.1.0"
+    assert payload["version"] == "1.2.0"
     assert payload["environment"] == "test"
 
 
