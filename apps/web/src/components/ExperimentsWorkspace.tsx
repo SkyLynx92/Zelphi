@@ -92,6 +92,7 @@ export function ExperimentsWorkspace() {
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [comparing, setComparing] = useState(false);
   const [comparison, setComparison] = useState<ExperimentCompareResponse | null>(null);
+  const [baselineCompareId, setBaselineCompareId] = useState<string>("");
 
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [experimentToDelete, setExperimentToDelete] = useState<ExperimentRecord | null>(null);
@@ -235,6 +236,7 @@ export function ExperimentsWorkspace() {
     try {
       const result = await compareExperiments(accessToken, compareIds);
       setComparison(result);
+      setBaselineCompareId(result.items[0]?.experiment_id ?? "");
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to compare experiments.");
     } finally {
@@ -277,7 +279,16 @@ export function ExperimentsWorkspace() {
       setComparison((prev) => {
         if (!prev) return null;
         const remaining = prev.items.filter((item) => item.experiment_id !== targetId);
-        return remaining.length >= 2 ? { ...prev, items: remaining } : null;
+        if (remaining.length < 2) {
+          setBaselineCompareId("");
+          return null;
+        }
+        setBaselineCompareId((cur) =>
+          remaining.some((item) => item.experiment_id === cur)
+            ? cur
+            : (remaining[0]?.experiment_id ?? ""),
+        );
+        return { ...prev, items: remaining };
       });
       setExperimentToDelete(null);
       setStatusMessage(`Deleted experiment "${targetName}".`);
@@ -517,64 +528,249 @@ export function ExperimentsWorkspace() {
       {comparison ? (
         <section
           aria-label="Experiment comparison"
-          className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+          className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
-                Cross-Project Comparison
-              </h2>
-              <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
-                Task: {comparison.task_type} · Primary metric: {comparison.primary_metric}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setComparison(null)}
-              className="rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1 text-xs font-medium text-[#5E5A50] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
-            >
-              Clear comparison
-            </button>
-          </div>
+          {(() => {
+            const baselineItem =
+              comparison.items.find((item) => item.experiment_id === baselineCompareId) ??
+              comparison.items[0]!;
+            const isRegression = comparison.task_type === "regression";
+            const metricKey = isRegression ? "rmse" : "f1_weighted";
+            const baselineMetricRaw = baselineItem.best_metrics[metricKey];
+            const baselineMetricVal =
+              typeof baselineMetricRaw === "number" && !Number.isNaN(baselineMetricRaw)
+                ? baselineMetricRaw
+                : null;
 
-          <div className="mt-3 overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
-            <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
-              <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
-                <tr>
-                  <th className="px-3 py-2">Experiment</th>
-                  <th className="px-3 py-2">Target</th>
-                  <th className="px-3 py-2">Best Model</th>
-                  <th className="px-3 py-2">
-                    {comparison.task_type === "classification" ? "Best F1 (W)" : "Best RMSE"}
-                  </th>
-                  <th className="px-3 py-2">
-                    {comparison.task_type === "classification" ? "Baseline F1 (W)" : "Baseline RMSE"}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#2A2A2A] dark:text-[#A1A1A1]">
-                {comparison.items.map((item) => (
-                  <tr key={item.experiment_id}>
-                    <td className="px-3 py-2 font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
-                      {item.name}
-                    </td>
-                    <td className="px-3 py-2">{item.target_column}</td>
-                    <td className="px-3 py-2">{formatModelName(item.best_model_name)}</td>
-                    <td className="px-3 py-2 font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
-                      {comparison.task_type === "classification"
-                        ? formatMetric(item.best_metrics.f1_weighted)
-                        : formatMetric(item.best_metrics.rmse)}
-                    </td>
-                    <td className="px-3 py-2">
-                      {comparison.task_type === "classification"
-                        ? formatMetric(item.baseline_metrics.f1_weighted)
-                        : formatMetric(item.baseline_metrics.rmse)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+            const experimentsById = new Map(experiments.map((e) => [e.id, e]));
+            const resolvedConfigs = comparison.items.map((item) => {
+              const summaryCfg = item.config_summary ?? {};
+              const localExp = experimentsById.get(item.experiment_id);
+              const cvVal =
+                summaryCfg.cv_folds !== undefined
+                  ? summaryCfg.cv_folds
+                  : localExp?.config_json?.cv_folds;
+              const scalingVal =
+                summaryCfg.numeric_scaling !== undefined
+                  ? summaryCfg.numeric_scaling
+                  : localExp?.config_json?.preprocessing?.numeric_scaling;
+              const imputationVal =
+                summaryCfg.numeric_imputation !== undefined
+                  ? summaryCfg.numeric_imputation
+                  : localExp?.config_json?.preprocessing?.numeric_imputation;
+              const encodingVal =
+                summaryCfg.categorical_encoding !== undefined
+                  ? summaryCfg.categorical_encoding
+                  : localExp?.config_json?.preprocessing?.categorical_encoding;
+              const outlierVal =
+                summaryCfg.outlier_method !== undefined
+                  ? summaryCfg.outlier_method
+                  : localExp?.config_json?.preprocessing?.outlier_method;
+              const selectedFeatures = Array.isArray(summaryCfg.selected_features)
+                ? (summaryCfg.selected_features as string[])
+                : (localExp?.config_json?.preprocessing?.selected_features ?? null);
+              const featuresLabel = Array.isArray(selectedFeatures)
+                ? `${selectedFeatures.length} selected (${selectedFeatures.slice(0, 3).join(", ")}${
+                    selectedFeatures.length > 3 ? "…" : ""
+                  })`
+                : "All features";
+
+              return {
+                id: item.experiment_id,
+                name: item.name,
+                model: formatModelName(item.best_model_name),
+                cv_folds: typeof cvVal === "number" ? `${cvVal}-Fold CV` : "Holdout only",
+                scaling: typeof scalingVal === "string" ? scalingVal : "—",
+                imputation: typeof imputationVal === "string" ? imputationVal : "—",
+                encoding: typeof encodingVal === "string" ? encodingVal : "—",
+                outliers: typeof outlierVal === "string" ? outlierVal : "—",
+                features: featuresLabel,
+              };
+            });
+
+            const configRows: Array<{
+              key: keyof (typeof resolvedConfigs)[number];
+              label: string;
+            }> = [
+              { key: "model", label: "Best Model" },
+              { key: "cv_folds", label: "Validation" },
+              { key: "scaling", label: "Scaling" },
+              { key: "imputation", label: "Imputation" },
+              { key: "encoding", label: "Encoding" },
+              { key: "outliers", label: "Outliers" },
+              { key: "features", label: "Features" },
+            ];
+
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Cross-Project Comparison
+                    </h2>
+                    <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
+                      Task: {comparison.task_type} · Primary metric: {comparison.primary_metric}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-[#5E5A50] dark:text-[#A1A1A1]">
+                      <span>Baseline Run</span>
+                      <select
+                        aria-label="Baseline run"
+                        value={baselineItem.experiment_id}
+                        onChange={(e) => setBaselineCompareId(e.target.value)}
+                        className="rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1 text-xs text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                      >
+                        {comparison.items.map((item) => (
+                          <option key={item.experiment_id} value={item.experiment_id}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setComparison(null);
+                        setBaselineCompareId("");
+                      }}
+                      className="rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1 text-xs font-medium text-[#5E5A50] hover:bg-[#F0ECE3] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:hover:bg-[#2C2C2C]"
+                    >
+                      Clear comparison
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                  <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                    <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                      <tr>
+                        <th className="px-3 py-2">Experiment</th>
+                        <th className="px-3 py-2">Target</th>
+                        <th className="px-3 py-2">Best Model</th>
+                        <th className="px-3 py-2">
+                          {isRegression ? "Best RMSE" : "Best F1 (W)"}
+                        </th>
+                        <th className="px-3 py-2">vs. Baseline</th>
+                        <th className="px-3 py-2">
+                          {isRegression ? "Baseline RMSE" : "Baseline F1 (W)"}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#2A2A2A] dark:text-[#A1A1A1]">
+                      {comparison.items.map((item) => {
+                        const isBaselineRow = item.experiment_id === baselineItem.experiment_id;
+                        const itemMetricRaw = item.best_metrics[metricKey];
+                        const itemMetricVal =
+                          typeof itemMetricRaw === "number" && !Number.isNaN(itemMetricRaw)
+                            ? itemMetricRaw
+                            : null;
+                        const delta =
+                          !isBaselineRow && itemMetricVal !== null && baselineMetricVal !== null
+                            ? itemMetricVal - baselineMetricVal
+                            : null;
+                        const isImproved =
+                          delta !== null && Math.abs(delta) >= 1e-6
+                            ? isRegression
+                              ? delta < 0
+                              : delta > 0
+                            : null;
+                        const signedDelta =
+                          delta !== null
+                            ? `${delta > 0 ? "+" : delta < 0 ? "-" : ""}${Math.abs(delta).toFixed(4)} ${
+                                isRegression ? "RMSE" : "F1"
+                              }`
+                            : "—";
+
+                        return (
+                          <tr key={item.experiment_id}>
+                            <td className="px-3 py-2 font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {item.name}
+                            </td>
+                            <td className="px-3 py-2">{item.target_column}</td>
+                            <td className="px-3 py-2">{formatModelName(item.best_model_name)}</td>
+                            <td className="px-3 py-2 font-mono font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {formatMetric(item.best_metrics[metricKey])}
+                            </td>
+                            <td className="px-3 py-2 font-mono">
+                              {isBaselineRow ? (
+                                <span className="rounded-full border border-[#E4DFD3] bg-[#F0ECE3] px-2 py-0.5 text-[11px] font-medium text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#A1A1A1]">
+                                  Baseline
+                                </span>
+                              ) : isImproved === null ? (
+                                <span>{signedDelta}</span>
+                              ) : (
+                                <span
+                                  className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                                    isImproved
+                                      ? "border-[#3ECF8E]/35 bg-[#E6F4EC] text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]"
+                                      : "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-300"
+                                  }`}
+                                >
+                                  {signedDelta}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 font-mono">
+                              {formatMetric(item.baseline_metrics[metricKey])}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                    Configuration Diff
+                  </p>
+                  <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                    <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                      <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                        <tr>
+                          <th className="px-3 py-1.5">Setting</th>
+                          {resolvedConfigs.map((cfg) => (
+                            <th key={cfg.id} className="px-3 py-1.5">
+                              {cfg.name}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4DFD3] text-[#5E5A50] dark:divide-[#2A2A2A] dark:text-[#A1A1A1]">
+                        {configRows.map((rowMeta) => {
+                          const values = resolvedConfigs.map((cfg) => String(cfg[rowMeta.key]));
+                          const hasDiff = new Set(values).size > 1;
+                          return (
+                            <tr
+                              key={rowMeta.key}
+                              className={
+                                hasDiff ? "bg-amber-50/70 dark:bg-amber-950/25" : undefined
+                              }
+                            >
+                              <td className="whitespace-nowrap px-3 py-1.5 font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
+                                {rowMeta.label}
+                                {hasDiff ? (
+                                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 dark:bg-amber-900/50 dark:text-amber-200">
+                                    Diff
+                                  </span>
+                                ) : null}
+                              </td>
+                              {resolvedConfigs.map((cfg) => (
+                                <td key={cfg.id} className="px-3 py-1.5 font-mono">
+                                  {cfg[rowMeta.key]}
+                                </td>
+                              ))}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </section>
       ) : null}
 

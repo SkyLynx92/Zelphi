@@ -1,8 +1,16 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DatasetModelLabPanel } from "@/components/DatasetModelLabPanel";
 import type { ColumnSchemaItem } from "@/lib/api";
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
 
 const COLUMNS: ColumnSchemaItem[] = [
   {
@@ -776,5 +784,187 @@ describe("DatasetModelLabPanel", () => {
     expect(screen.getByText("1.2345 ± 0.1111")).toBeInTheDocument();
     expect(screen.getByText("5-Fold CV", { selector: "span" })).toBeInTheDocument();
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByText(/Retrain an experiment to unlock deep diagnostics/i),
+    ).toBeInTheDocument();
+  });
+
+  it("renders binary threshold & cost-matrix optimizer, calibration curve, and top held-out errors", async () => {
+    const diagExperiment = {
+      id: "exp-diag-1",
+      project_id: "proj-1",
+      dataset_id: "ds-1",
+      preprocessing_config_id: null,
+      job_id: "job-diag-1",
+      owner_id: "u-1",
+      name: "Diagnostics Classifier",
+      task_type: "classification",
+      target_column: "churn",
+      status: "succeeded",
+      config_json: {
+        task_type: "classification",
+        target_column: "churn",
+        models: ["logistic_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: true,
+        preprocessing: {},
+      },
+      metrics_json: {
+        task_type: "classification",
+        target_column: "churn",
+        primary_metric: "f1_weighted",
+        best_model_name: "logistic_regression",
+        best_model_display_name: "Logistic Regression",
+        baseline_model_name: "dummy_classifier",
+        split: {
+          rows_before_cleaning: 100,
+          rows_after_cleaning: 100,
+          train_rows: 80,
+          test_rows: 20,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: true,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [
+          { label: "no", count: 60, ratio: 0.6 },
+          { label: "yes", count: 40, ratio: 0.4 },
+        ],
+        models: [
+          {
+            model_name: "logistic_regression",
+            display_name: "Logistic Regression",
+            is_baseline: false,
+            metrics: {
+              accuracy: 0.85,
+              precision_weighted: 0.85,
+              recall_weighted: 0.85,
+              f1_macro: 0.84,
+              f1_weighted: 0.85,
+              roc_auc: 0.91,
+              confusion_matrix: {
+                labels: ["no", "yes"],
+                matrix: [
+                  [10, 2],
+                  [1, 7],
+                ],
+              },
+            },
+          },
+        ],
+        threshold_curve: {
+          positive_label: "yes",
+          negative_label: "no",
+          optimal_f1_threshold: 0.5,
+          points: [
+            {
+              threshold: 0.2,
+              tp: 8,
+              fp: 4,
+              tn: 8,
+              fn: 0,
+              precision: 0.6667,
+              recall: 1.0,
+              f1: 0.8,
+              positive_rate: 0.6,
+            },
+            {
+              threshold: 0.5,
+              tp: 7,
+              fp: 2,
+              tn: 10,
+              fn: 1,
+              precision: 0.7778,
+              recall: 0.875,
+              f1: 0.8235,
+              positive_rate: 0.45,
+            },
+            {
+              threshold: 0.8,
+              tp: 4,
+              fp: 0,
+              tn: 12,
+              fn: 4,
+              precision: 1.0,
+              recall: 0.5,
+              f1: 0.6667,
+              positive_rate: 0.2,
+            },
+          ],
+        },
+        calibration: {
+          brier_score: 0.1142,
+          n_bins: 3,
+          strategy: "quantile",
+          bins: [
+            { mean_predicted: 0.15, fraction_positive: 0.1 },
+            { mean_predicted: 0.52, fraction_positive: 0.5 },
+            { mean_predicted: 0.86, fraction_positive: 0.9 },
+          ],
+        },
+        top_errors: [
+          {
+            row_index: 42,
+            actual: "no",
+            predicted: "yes",
+            confidence: 0.88,
+            features: { age: 58, plan: "free" },
+          },
+        ],
+        warnings: [],
+        disclosure: "Evaluated strictly on held-out test rows.",
+      },
+      best_model_name: "logistic_regression",
+      artifact_path: "u-1/experiments/exp-diag-1/best_model.joblib",
+      error_code: null,
+      error_message_safe: null,
+      created_at: "2026-12-05T00:00:00Z",
+      started_at: null,
+      finished_at: "2026-12-05T00:00:02Z",
+    };
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [diagExperiment], limit: 50, offset: 0, count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    render(
+      <DatasetModelLabPanel
+        datasetId="ds-1"
+        accessToken="token-user-a"
+        columns={COLUMNS}
+      />,
+    );
+
+    expect(
+      await screen.findByText("Binary Threshold & Cost-Matrix Optimizer"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Brier Score: 0\.1142/)).toBeInTheDocument();
+    expect(screen.getByText("Top Held-Out Misclassifications")).toBeInTheDocument();
+    expect(screen.getByText("88.0%")).toBeInTheDocument();
+    expect(screen.getByText("42")).toBeInTheDocument();
+
+    // Default costs: FP=1, FN=5 -> threshold 0.2 has FP*1 + FN*5 = 4 (vs 7 at 0.50, 20 at 0.80)
+    expect(screen.getByText(/Min-Cost Threshold: 0\.20 \(Cost 4\)/)).toBeInTheDocument();
+
+    // Raise FP cost to 10 -> threshold 0.80 (FP=0, FN=4 -> cost 20 vs 40 at 0.20, 25 at 0.50) becomes optimal
+    const fpInput = screen.getByLabelText("False Positive Cost");
+    fireEvent.change(fpInput, { target: { value: "10" } });
+    expect(screen.getByText(/Min-Cost Threshold: 0\.80 \(Cost 20\)/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply Optimal" }));
+    const slider = screen.getByLabelText("Decision threshold") as HTMLInputElement;
+    expect(slider.value).toBe("0.8");
   });
 });

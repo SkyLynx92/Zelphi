@@ -319,6 +319,22 @@ def compare_experiments(
                     best_metrics = dict(row["metrics"])
                 if row.get("is_baseline") and isinstance(row.get("metrics"), dict):
                     baseline_metrics = dict(row["metrics"])
+        prep_cfg = exp.config_json.preprocessing
+        selected_feats = (
+            list(prep_cfg.selected_features) if prep_cfg.selected_features is not None else None
+        )
+        config_summary: dict[str, Any] = {
+            "model_name": exp.best_model_name,
+            "models": list(exp.config_json.models),
+            "cv_folds": exp.config_json.cv_folds,
+            "test_size": exp.config_json.test_size,
+            "numeric_scaling": prep_cfg.numeric_scaling,
+            "numeric_imputation": prep_cfg.numeric_imputation,
+            "categorical_encoding": prep_cfg.categorical_encoding,
+            "outlier_method": prep_cfg.outlier_method,
+            "selected_features": selected_feats,
+            "selected_features_count": len(selected_feats) if selected_feats is not None else None,
+        }
         entries.append(
             ExperimentComparisonEntry(
                 experiment_id=exp.id,
@@ -331,6 +347,7 @@ def compare_experiments(
                 best_metrics=best_metrics,
                 baseline_model_name=str(baseline_name) if baseline_name else None,
                 baseline_metrics=baseline_metrics,
+                config_summary=config_summary,
                 created_at=exp.created_at,
             )
         )

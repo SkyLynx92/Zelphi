@@ -474,6 +474,7 @@ class ExperimentComparisonEntry(BaseModel):
     best_metrics: dict[str, Any] = Field(default_factory=dict)
     baseline_model_name: str | None = None
     baseline_metrics: dict[str, Any] = Field(default_factory=dict)
+    config_summary: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
 

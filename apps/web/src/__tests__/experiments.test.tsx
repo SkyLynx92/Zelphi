@@ -342,6 +342,14 @@ describe("ExperimentsWorkspace", () => {
                 best_metrics: { f1_weighted: 0.8841 },
                 baseline_model_name: "dummy_classifier",
                 baseline_metrics: { f1_weighted: 0.5432 },
+                config_summary: {
+                  model_name: "random_forest_classifier",
+                  cv_folds: 5,
+                  numeric_scaling: "standard",
+                  numeric_imputation: "median",
+                  categorical_encoding: "onehot",
+                  outlier_method: "none",
+                },
                 created_at: "2026-12-09T12:00:00Z",
               },
               {
@@ -355,6 +363,14 @@ describe("ExperimentsWorkspace", () => {
                 best_metrics: { f1_weighted: 0.9125 },
                 baseline_model_name: "dummy_classifier",
                 baseline_metrics: { f1_weighted: 0.51 },
+                config_summary: {
+                  model_name: "hist_gradient_boosting_classifier",
+                  cv_folds: null,
+                  numeric_scaling: "robust",
+                  numeric_imputation: "median",
+                  categorical_encoding: "onehot",
+                  outlier_method: "none",
+                },
                 created_at: "2026-12-08T12:00:00Z",
               },
             ],
@@ -381,6 +397,15 @@ describe("ExperimentsWorkspace", () => {
     const compareRegion = await screen.findByRole("region", { name: "Experiment comparison" });
     expect(within(compareRegion).getByText("Cross-Project Comparison")).toBeInTheDocument();
     expect(within(compareRegion).getByText("0.5432")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("+0.0284 F1")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("Configuration Diff")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("robust")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("standard")).toBeInTheDocument();
+
+    // Flipping Baseline Run updates signed delta to negative
+    const baselineSelect = within(compareRegion).getByLabelText("Baseline run");
+    fireEvent.change(baselineSelect, { target: { value: "exp-2" } });
+    expect(within(compareRegion).getByText("-0.0284 F1")).toBeInTheDocument();
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/api/v1/experiments/compare")),
     ).toBe(true);

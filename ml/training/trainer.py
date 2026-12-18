@@ -33,6 +33,12 @@ from ml.preprocessing.pipeline import (
 )
 from ml.preprocessing.transformers import Float32Transformer
 from ml.training.config import TaskType, TrainingConfig
+from ml.training.diagnostics import (
+    build_binary_calibration,
+    build_binary_threshold_curve,
+    build_feature_bounds,
+    build_top_errors,
+)
 from ml.training.explainability import extract_feature_importances
 
 
@@ -646,11 +652,16 @@ def train_and_evaluate(
     rows_after_cleaning = int(len(cleaned_df))
     del working, cleaned_df, train_df, test_df
 
+    feature_bounds = build_feature_bounds(x_train, numeric_features, categorical_features)
+
     results: list[dict[str, Any]] = []
     best_rank_key: tuple[Any, ...] | None = None
     best_artifact_bytes = b""
     best_feature_importances: list[dict[str, Any]] = []
     best_feature_importance_method: str | None = None
+    best_y_pred: np.ndarray[Any, Any] | None = None
+    best_y_proba: np.ndarray[Any, Any] | None = None
+    best_est_classes: list[str] | None = None
     class_labels = (
         sorted(str(v) for v in y_train.unique()) if config.task_type == "classification" else None
     )
@@ -683,6 +694,7 @@ def train_and_evaluate(
         y_pred = full_pipe.predict(x_test)
 
         y_proba: Any = None
+        est_classes: list[str] | None = None
         if config.task_type == "classification":
             y_proba = (
                 full_pipe.predict_proba(x_test) if hasattr(full_pipe, "predict_proba") else None
@@ -734,11 +746,50 @@ def train_and_evaluate(
                 random_state=config.random_seed,
                 top_k=15,
             )
+            best_y_pred = np.asarray(y_pred).copy()
+            best_est_classes = list(est_classes) if est_classes is not None else None
+            best_y_proba = None
+            if y_proba is not None:
+                proba_arr = np.asarray(y_proba, dtype=np.float32)
+                if proba_arr.ndim == 2 and bool(np.all(np.isfinite(proba_arr))):
+                    best_y_proba = proba_arr.copy()
             if best_feature_importance_method == "permutation":
                 gc.collect()
 
         del full_pipe, y_pred, y_proba
         gc.collect()
+
+    top_feature_names = [str(item["feature"]) for item in best_feature_importances]
+    threshold_curve: dict[str, Any] | None = None
+    calibration: dict[str, Any] | None = None
+    if (
+        config.task_type == "classification"
+        and best_est_classes is not None
+        and len(best_est_classes) == 2
+        and best_y_proba is not None
+        and best_y_proba.shape == (len(y_test), 2)
+    ):
+        neg_label, pos_label = best_est_classes[0], best_est_classes[1]
+        y_proba_pos = best_y_proba[:, 1]
+        threshold_curve = build_binary_threshold_curve(y_test, y_proba_pos, pos_label, neg_label)
+        calibration = build_binary_calibration(y_test, y_proba_pos, pos_label)
+
+    top_errors = (
+        build_top_errors(
+            x_test,
+            y_test,
+            best_y_pred,
+            config.task_type,
+            top_feature_names,
+            y_proba=best_y_proba,
+            classes=best_est_classes,
+            limit=20,
+        )
+        if best_y_pred is not None
+        else []
+    )
+    del best_y_pred, best_y_proba, best_est_classes
+    gc.collect()
 
     results.sort(
         key=lambda item: _model_rank_key(
@@ -780,6 +831,10 @@ def train_and_evaluate(
         "models": results,
         "feature_importances": best_feature_importances,
         "feature_importance_method": best_feature_importance_method,
+        "threshold_curve": threshold_curve,
+        "calibration": calibration,
+        "top_errors": top_errors,
+        "feature_bounds": feature_bounds,
         "warnings": warnings,
         "disclosure": (
             "All metrics are evaluated on held-out test rows after fitting preprocessing strictly "

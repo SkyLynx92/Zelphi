@@ -1407,6 +1407,63 @@ export type PredictionContributionItem = {
   direction: "positive" | "negative" | "neutral";
 };
 
+export type ThresholdCurvePoint = {
+  threshold: number;
+  tp: number;
+  fp: number;
+  tn: number;
+  fn: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  positive_rate: number;
+};
+
+export type BinaryThresholdCurve = {
+  positive_label: string;
+  negative_label: string;
+  optimal_f1_threshold: number;
+  points: ThresholdCurvePoint[];
+};
+
+export type CalibrationBin = {
+  mean_predicted: number;
+  fraction_positive: number;
+};
+
+export type BinaryCalibration = {
+  brier_score: number;
+  n_bins: number;
+  strategy: string;
+  bins: CalibrationBin[];
+};
+
+export type TopErrorRow = {
+  row_index: number;
+  actual: string | number;
+  predicted: string | number;
+  confidence?: number | null;
+  residual?: number | null;
+  abs_error?: number | null;
+  features: Record<string, string | number | boolean | null>;
+};
+
+export type FeatureBoundItem =
+  | {
+      type: "numeric";
+      min: number | null;
+      p05: number | null;
+      median: number | null;
+      p95: number | null;
+      max: number | null;
+      std: number | null;
+      is_integer: boolean;
+    }
+  | {
+      type: "categorical";
+      top_values: string[];
+    };
+
 export type ExperimentMetricsPayload = {
   task_type: TaskType;
   target_column: string;
@@ -1431,6 +1488,10 @@ export type ExperimentMetricsPayload = {
   models: TrainedModelResult[];
   feature_importances?: FeatureImportanceItem[];
   feature_importance_method?: string | null;
+  threshold_curve?: BinaryThresholdCurve | null;
+  calibration?: BinaryCalibration | null;
+  top_errors?: TopErrorRow[] | null;
+  feature_bounds?: Record<string, FeatureBoundItem> | null;
   warnings: string[];
   disclosure: string;
 };
@@ -1484,6 +1545,7 @@ export type ExperimentComparisonEntry = {
   best_metrics: Record<string, unknown>;
   baseline_model_name: string | null;
   baseline_metrics: Record<string, unknown>;
+  config_summary?: Record<string, unknown>;
   created_at: string;
 };
 

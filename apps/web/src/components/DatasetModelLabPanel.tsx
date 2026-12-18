@@ -1,9 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ReferenceLine,
   ResponsiveContainer,
   Scatter,
   ScatterChart,
@@ -123,6 +127,9 @@ export function DatasetModelLabPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [refreshingActive, setRefreshingActive] = useState(false);
+  const [selectedThreshold, setSelectedThreshold] = useState(0.5);
+  const [fpCost, setFpCost] = useState(1);
+  const [fnCost, setFnCost] = useState(5);
   const detailCardRef = useRef<HTMLDivElement | null>(null);
   const [experimentToDelete, setExperimentToDelete] = useState<ExperimentRecord | null>(null);
   const [deletingExperiment, setDeletingExperiment] = useState(false);
@@ -133,6 +140,53 @@ export function DatasetModelLabPanel({
       setTargetColumn(columns[columns.length - 1]?.name ?? "");
     }
   }, [columns, targetColumn]);
+
+  const activeThresholdDefault =
+    activeExperiment?.metrics_json?.threshold_curve?.optimal_f1_threshold;
+  useEffect(() => {
+    setSelectedThreshold(
+      typeof activeThresholdDefault === "number" ? activeThresholdDefault : 0.5,
+    );
+  }, [activeExperiment?.id, activeThresholdDefault]);
+
+  const thresholdOptimizer = useMemo(() => {
+    const curve = activeExperiment?.metrics_json?.threshold_curve;
+    if (!curve || !curve.points || curve.points.length === 0) {
+      return null;
+    }
+    const safeFp = Number.isFinite(fpCost) && fpCost >= 0 ? fpCost : 0;
+    const safeFn = Number.isFinite(fnCost) && fnCost >= 0 ? fnCost : 0;
+
+    let activePoint = curve.points[0]!;
+    let bestDist = Math.abs(activePoint.threshold - selectedThreshold);
+    let optimalCostPoint = curve.points[0]!;
+    let minCost = optimalCostPoint.fp * safeFp + optimalCostPoint.fn * safeFn;
+
+    for (const pt of curve.points) {
+      const dist = Math.abs(pt.threshold - selectedThreshold);
+      if (dist < bestDist) {
+        bestDist = dist;
+        activePoint = pt;
+      }
+      const ptCost = pt.fp * safeFp + pt.fn * safeFn;
+      if (
+        ptCost < minCost ||
+        (ptCost === minCost &&
+          Math.abs(pt.threshold - 0.5) < Math.abs(optimalCostPoint.threshold - 0.5))
+      ) {
+        minCost = ptCost;
+        optimalCostPoint = pt;
+      }
+    }
+
+    return {
+      curve,
+      activePoint,
+      activeCost: activePoint.fp * safeFp + activePoint.fn * safeFn,
+      optimalCostPoint,
+      optimalCost: minCost,
+    };
+  }, [activeExperiment?.metrics_json?.threshold_curve, fpCost, fnCost, selectedThreshold]);
 
   const loadWorkspaceData = useCallback(
     async (signal?: AbortSignal) => {
@@ -904,6 +958,385 @@ export function DatasetModelLabPanel({
               </div>
             </div>
           ) : null}
+
+          {(() => {
+            const isDarkTheme = resolvedTheme === "dark";
+            const diagTooltipContentStyle = {
+              backgroundColor: isDarkTheme ? "#171717" : "#FCFBF8",
+              borderColor: isDarkTheme ? "#2E2E2E" : "#E4DFD3",
+              borderRadius: "0.5rem",
+              fontSize: "12px",
+            };
+            const diagTooltipTextStyle = {
+              color: isDarkTheme ? "#F5F5F4" : "#1F1E1B",
+            };
+            const hasThreshold = Boolean(thresholdOptimizer);
+            const calibration = activeMetrics.calibration ?? null;
+            const topErrors = activeMetrics.top_errors ?? null;
+            const isLegacyMissing = !hasThreshold && !calibration && topErrors === null;
+            const classCount =
+              bestModelEntry?.metrics.confusion_matrix?.labels.length ??
+              activeMetrics.class_distribution?.length ??
+              0;
+            const isMulticlass =
+              activeExperiment.task_type === "classification" && classCount > 2;
+            const errorFeatureCols =
+              topErrors && topErrors.length > 0 ? Object.keys(topErrors[0]!.features) : [];
+
+            return (
+              <div className="space-y-4 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Deep Diagnostics &amp; Decision Intelligence
+                    </p>
+                    <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                      Held-out threshold optimization, probability calibration, and worst error
+                      inspection.
+                    </p>
+                  </div>
+                </div>
+
+                {isLegacyMissing ? (
+                  <p className="rounded-lg border border-dashed border-[#D6D0C2] bg-[#F5F2EB]/60 px-3.5 py-2.5 text-xs text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#121212]/60 dark:text-[#898989]">
+                    Retrain an experiment to unlock deep diagnostics (binary threshold optimizer,
+                    calibration curve, and top held-out errors).
+                  </p>
+                ) : null}
+
+                {!isLegacyMissing && isMulticlass && !hasThreshold && !calibration ? (
+                  <p className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3.5 py-2 text-xs text-[#5E5A50] dark:border-[#2A2A2A] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                    Binary classification only — threshold optimizer and calibration curve are
+                    available for 2-class targets.
+                  </p>
+                ) : null}
+
+                {thresholdOptimizer ? (
+                  <div className="space-y-4 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                          Binary Threshold &amp; Cost-Matrix Optimizer
+                        </p>
+                        <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                          Positive class:{" "}
+                          <span className="font-mono font-medium">
+                            {thresholdOptimizer.curve.positive_label}
+                          </span>{" "}
+                          · Computed client-side from held-out probabilities
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full border border-[#3ECF8E]/35 bg-[#E6F4EC] px-2.5 py-0.5 text-[11px] font-semibold text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]">
+                          Min-Cost Threshold:{" "}
+                          {thresholdOptimizer.optimalCostPoint.threshold.toFixed(2)} (Cost{" "}
+                          {thresholdOptimizer.optimalCost.toLocaleString()})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedThreshold(thresholdOptimizer.optimalCostPoint.threshold)
+                          }
+                          className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#004F2E] dark:bg-[#006239] dark:hover:bg-[#007746]"
+                        >
+                          Apply Optimal
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 md:grid-cols-3">
+                      <div>
+                        <div className="flex items-center justify-between text-xs text-[#5E5A50] dark:text-[#A1A1A1]">
+                          <label htmlFor="diag-threshold-slider" className="font-medium">
+                            Decision Threshold
+                          </label>
+                          <span className="font-mono font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {thresholdOptimizer.activePoint.threshold.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          id="diag-threshold-slider"
+                          aria-label="Decision threshold"
+                          type="range"
+                          min={0.01}
+                          max={0.99}
+                          step={0.01}
+                          value={thresholdOptimizer.activePoint.threshold}
+                          onChange={(e) => setSelectedThreshold(Number(e.target.value))}
+                          className="mt-2 w-full accent-[#006239] dark:accent-[#3ECF8E]"
+                        />
+                      </div>
+
+                      <label className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                        False Positive Cost
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={fpCost}
+                          onChange={(e) => setFpCost(Math.max(0, Number(e.target.value) || 0))}
+                          className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                        />
+                      </label>
+
+                      <label className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                        False Negative Cost
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={fnCost}
+                          onChange={(e) => setFnCost(Math.max(0, Number(e.target.value) || 0))}
+                          className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+                      {[
+                        { label: "TP", value: String(thresholdOptimizer.activePoint.tp) },
+                        { label: "FP", value: String(thresholdOptimizer.activePoint.fp) },
+                        { label: "TN", value: String(thresholdOptimizer.activePoint.tn) },
+                        { label: "FN", value: String(thresholdOptimizer.activePoint.fn) },
+                        {
+                          label: "Precision",
+                          value: formatMetric(thresholdOptimizer.activePoint.precision),
+                        },
+                        {
+                          label: "Recall",
+                          value: formatMetric(thresholdOptimizer.activePoint.recall),
+                        },
+                        { label: "F1", value: formatMetric(thresholdOptimizer.activePoint.f1) },
+                        {
+                          label: "Expected Cost",
+                          value: thresholdOptimizer.activeCost.toLocaleString(),
+                        },
+                      ].map((stat) => (
+                        <div
+                          key={stat.label}
+                          className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-2.5 py-2 dark:border-[#262626] dark:bg-[#171717]"
+                        >
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            {stat.label}
+                          </p>
+                          <p className="mt-0.5 font-mono text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {stat.value}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={thresholdOptimizer.curve.points}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                          <XAxis
+                            type="number"
+                            dataKey="threshold"
+                            domain={[0, 1]}
+                            stroke={chartTheme.axis}
+                            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                          />
+                          <YAxis
+                            type="number"
+                            domain={[0, 1]}
+                            stroke={chartTheme.axis}
+                            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                          />
+                          <Tooltip
+                            contentStyle={diagTooltipContentStyle}
+                            itemStyle={diagTooltipTextStyle}
+                            labelStyle={diagTooltipTextStyle}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "12px" }} />
+                          <ReferenceLine
+                            x={thresholdOptimizer.activePoint.threshold}
+                            stroke={isDarkTheme ? "#3ECF8E" : "#006239"}
+                            strokeDasharray="4 4"
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="precision"
+                            name="Precision"
+                            stroke="#3B82F6"
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="recall"
+                            name="Recall"
+                            stroke="#F59E0B"
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="f1"
+                            name="F1 Score"
+                            stroke={isDarkTheme ? "#3ECF8E" : "#006239"}
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                ) : null}
+
+                {calibration ? (
+                  <div className="space-y-3 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                          Probability Calibration / Reliability Curve
+                        </p>
+                        <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                          Quantile bins ({calibration.n_bins}) compared against the perfectly
+                          calibrated diagonal.
+                        </p>
+                      </div>
+                      <span className="rounded-full border border-[#E4DFD3] bg-[#FCFBF8] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#1F1E1B] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#EDEDED]">
+                        Brier Score: {formatMetric(calibration.brier_score)}
+                      </span>
+                    </div>
+
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={calibration.bins}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                          <XAxis
+                            type="number"
+                            dataKey="mean_predicted"
+                            domain={[0, 1]}
+                            name="Mean Predicted Probability"
+                            stroke={chartTheme.axis}
+                            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                          />
+                          <YAxis
+                            type="number"
+                            domain={[0, 1]}
+                            stroke={chartTheme.axis}
+                            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                          />
+                          <Tooltip
+                            contentStyle={diagTooltipContentStyle}
+                            itemStyle={diagTooltipTextStyle}
+                            labelStyle={diagTooltipTextStyle}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "12px" }} />
+                          <ReferenceLine
+                            segment={[
+                              { x: 0, y: 0 },
+                              { x: 1, y: 1 },
+                            ]}
+                            stroke={chartTheme.tick}
+                            strokeDasharray="4 4"
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="fraction_positive"
+                            name="Observed Positive Rate"
+                            stroke={isDarkTheme ? "#3ECF8E" : "#006239"}
+                            strokeWidth={2}
+                            dot={{ r: 3 }}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                ) : null}
+
+                {topErrors !== null ? (
+                  <div className="space-y-2 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                    <div>
+                      <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                        {activeExperiment.task_type === "classification"
+                          ? "Top Held-Out Misclassifications"
+                          : "Largest Held-Out Residuals"}
+                      </p>
+                      <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                        Up to 20 worst held-out test rows alongside top feature values.
+                      </p>
+                    </div>
+
+                    {topErrors.length === 0 ? (
+                      <p className="text-xs text-[#006239] dark:text-[#3ECF8E]">
+                        Zero held-out errors recorded for this evaluation split.
+                      </p>
+                    ) : (
+                      <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                        <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                          <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                            <tr>
+                              <th className="whitespace-nowrap px-3 py-2">Row #</th>
+                              <th className="whitespace-nowrap px-3 py-2">Actual</th>
+                              <th className="whitespace-nowrap px-3 py-2">Predicted</th>
+                              {activeExperiment.task_type === "classification" ? (
+                                <th className="whitespace-nowrap px-3 py-2">Confidence</th>
+                              ) : (
+                                <>
+                                  <th className="whitespace-nowrap px-3 py-2">Residual</th>
+                                  <th className="whitespace-nowrap px-3 py-2">|Error|</th>
+                                </>
+                              )}
+                              {errorFeatureCols.map((col) => (
+                                <th key={col} className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {col}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E4DFD3] bg-[#FCFBF8] text-[#1F1E1B] dark:divide-[#2A2A2A] dark:bg-[#171717] dark:text-[#EDEDED]">
+                            {topErrors.map((errRow) => (
+                              <tr key={`${errRow.row_index}-${errRow.predicted}`}>
+                                <td className="whitespace-nowrap px-3 py-1.5 font-mono">
+                                  {errRow.row_index}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-1.5 font-mono">
+                                  {String(errRow.actual)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-1.5 font-mono font-medium text-rose-700 dark:text-rose-300">
+                                  {String(errRow.predicted)}
+                                </td>
+                                {activeExperiment.task_type === "classification" ? (
+                                  <td className="whitespace-nowrap px-3 py-1.5 font-mono">
+                                    {typeof errRow.confidence === "number"
+                                      ? `${(errRow.confidence * 100).toFixed(1)}%`
+                                      : "—"}
+                                  </td>
+                                ) : (
+                                  <>
+                                    <td className="whitespace-nowrap px-3 py-1.5 font-mono">
+                                      {formatMetric(errRow.residual)}
+                                    </td>
+                                    <td className="whitespace-nowrap px-3 py-1.5 font-mono font-semibold text-rose-700 dark:text-rose-300">
+                                      {formatMetric(errRow.abs_error)}
+                                    </td>
+                                  </>
+                                )}
+                                {errorFeatureCols.map((col) => (
+                                  <td
+                                    key={col}
+                                    className="whitespace-nowrap px-3 py-1.5 font-mono text-[#5E5A50] dark:text-[#A1A1A1]"
+                                  >
+                                    {errRow.features[col] === null ||
+                                    errRow.features[col] === undefined
+                                      ? "—"
+                                      : String(errRow.features[col])}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-2 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
             <button

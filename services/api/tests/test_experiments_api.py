@@ -274,8 +274,22 @@ def test_target_inspect_training_comparison_and_artifact_isolation() -> None:
         json={"experiment_ids": [exp1_id, exp2_id]},
     )
     assert cmp_resp.status_code == 200
-    assert cmp_resp.json()["primary_metric"] == "f1_weighted"
-    assert len(cmp_resp.json()["items"]) == 2
+    cmp_json = cmp_resp.json()
+    assert cmp_json["primary_metric"] == "f1_weighted"
+    assert len(cmp_json["items"]) == 2
+    for entry in cmp_json["items"]:
+        assert "config_summary" in entry
+        assert "numeric_scaling" in entry["config_summary"]
+        assert "categorical_encoding" in entry["config_summary"]
+        assert entry["config_summary"]["model_name"] in {
+            "logistic_regression",
+            "random_forest_classifier",
+        }
+
+    fetched_exp2 = client.get(f"/api/v1/experiments/{exp2_id}", headers=headers_a).json()
+    assert fetched_exp2["metrics_json"]["threshold_curve"] is not None
+    assert isinstance(fetched_exp2["metrics_json"]["top_errors"], list)
+    assert "age" in fetched_exp2["metrics_json"]["feature_bounds"]
 
     # Regression experiment + mixed comparison rejection
     reg_resp = client.post(
