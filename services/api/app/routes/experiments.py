@@ -12,13 +12,16 @@ from fastapi.responses import StreamingResponse
 from sklearn.pipeline import Pipeline
 
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
+from ml.drift import DriftValidationError, compute_batch_drift
 from ml.preprocessing.config import PreprocessingConfig
 from ml.training.config import TaskType, TrainingConfig
 from ml.training.inference import (
     InferenceValidationError,
+    extract_feature_groups,
     extract_inference_schema,
     iter_batch_prediction_csv_chunks,
     load_pipeline_from_bytes,
+    predict_batch_values,
     run_single_prediction,
     validate_batch_dataframe,
 )
@@ -33,6 +36,7 @@ from services.api.app.repositories.jobs import AnalysisJobRepo
 from services.api.app.repositories.preprocessing import PreprocessingConfigRepo
 from services.api.app.repositories.projects import ProjectRepo
 from services.api.app.schemas import (
+    DriftReportResponse,
     ExperimentCompareRequest,
     ExperimentCompareResponse,
     ExperimentComparisonEntry,
@@ -603,3 +607,128 @@ async def predict_batch_with_experiment(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
     )
+
+
+@router.post(
+    "/experiments/{experiment_id}/drift",
+    response_model=DriftReportResponse,
+)
+async def analyze_experiment_batch_drift(
+    experiment_id: UUID,
+    request: Request,
+    user: CurrentUser,
+    dataset_repo: DatasetRepo,
+    storage: DatasetStorageDep,
+    experiment_repo: ExperimentRepo,
+    artifact_storage: ArtifactStorageDep,
+    file: Annotated[UploadFile, File(...)],
+) -> DriftReportResponse:
+    """Analyze feature & prediction drift for a batch CSV against its baseline dataset."""
+    enforce_user_rate_limit(request, user, bucket="compute")
+
+    raw_bytes: bytes | None = None
+    baseline_bytes: bytes | None = None
+    df: Any = None
+    validated_df: Any = None
+    baseline_df: Any = None
+    pipeline: Pipeline | None = None
+    batch_preds: Any = None
+
+    try:
+        # Phase 1: Validate experiment ownership, score batch predictions, and release .joblib.
+        experiment, pipeline = _load_owned_experiment_pipeline(
+            user, experiment_id, experiment_repo, artifact_storage
+        )
+
+        filename_raw = (file.filename or "").strip()
+        if not filename_raw.lower().endswith(".csv"):
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail="Only .csv files are supported for batch drift analysis.",
+            )
+
+        raw_bytes = await _read_bounded_csv_upload(file, _MAX_BATCH_UPLOAD_BYTES)
+        try:
+            df = load_dataset_dataframe(raw_bytes, "csv", max_bytes=_MAX_BATCH_UPLOAD_BYTES)
+        except DatasetValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+        finally:
+            raw_bytes = None
+
+        try:
+            numeric_features, categorical_features = extract_feature_groups(pipeline)
+            validated_df = validate_batch_dataframe(pipeline, df, max_rows=_MAX_BATCH_ROWS)
+            df = None
+            batch_preds = predict_batch_values(pipeline, experiment.task_type, validated_df)
+        except InferenceValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+        finally:
+            df = None
+            pipeline = None
+            gc.collect()
+
+        # Phase 2: Load projected baseline columns only after pipeline memory is released.
+        dataset = dataset_repo.get_for_user(user, experiment.dataset_id)
+        if dataset is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Source training dataset is no longer available for drift analysis.",
+            )
+
+        settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+        max_baseline_bytes = settings.max_upload_mb * 1024 * 1024
+        baseline_bytes = storage.download_bytes(user, dataset.storage_path)
+        keep_cols = {*numeric_features, *categorical_features, experiment.target_column.strip()}
+        try:
+            baseline_df = load_dataset_dataframe(
+                baseline_bytes,
+                dataset.file_type,
+                max_bytes=max_baseline_bytes,
+                usecols=lambda col: str(col).strip() in keep_cols,
+            )
+        except DatasetValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+        finally:
+            baseline_bytes = None
+
+        try:
+            drift_result = compute_batch_drift(
+                baseline_df=baseline_df,
+                batch_df=validated_df,
+                numeric_features=numeric_features,
+                categorical_features=categorical_features,
+                task_type=experiment.task_type,
+                target_column=experiment.target_column,
+                batch_predictions=batch_preds,
+            )
+        except DriftValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+
+        return DriftReportResponse(
+            experiment_id=experiment.id,
+            dataset_id=dataset.id,
+            task_type=experiment.task_type,
+            target_column=experiment.target_column,
+            **drift_result,
+        )
+    finally:
+        raw_bytes = None
+        baseline_bytes = None
+        df = None
+        validated_df = None
+        baseline_df = None
+        pipeline = None
+        batch_preds = None
+        gc.collect()

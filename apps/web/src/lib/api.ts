@@ -1846,6 +1846,101 @@ export async function predictBatchWithExperiment(
   };
 }
 
+export type DriftStatus = "stable" | "moderate" | "significant";
+
+export type DriftBinItem = {
+  label: string;
+  baseline_pct: number;
+  batch_pct: number;
+};
+
+export type FeatureDriftItem = {
+  feature: string;
+  kind: "numeric" | "categorical";
+  psi: number | null;
+  status: DriftStatus;
+  ks_stat: number | null;
+  ks_pvalue: number | null;
+  missing_rate_baseline: number;
+  missing_rate_batch: number;
+  missing_rate_delta: number;
+  baseline_mean: number | null;
+  batch_mean: number | null;
+  baseline_std: number | null;
+  batch_std: number | null;
+  unseen_count: number;
+  unseen_row_pct: number;
+  unseen_values: string[];
+  bins: DriftBinItem[];
+};
+
+export type PredictionDriftSummary = {
+  task_type: TaskType;
+  target_column: string;
+  psi: number | null;
+  status: DriftStatus;
+  ks_stat: number | null;
+  ks_pvalue: number | null;
+  baseline_mean: number | null;
+  batch_mean: number | null;
+  baseline_std: number | null;
+  batch_std: number | null;
+  unseen_count: number;
+  unseen_values: string[];
+  bins: DriftBinItem[];
+};
+
+export type DriftReportResponse = {
+  experiment_id: string;
+  dataset_id: string;
+  task_type: TaskType;
+  target_column: string;
+  overall_status: DriftStatus;
+  baseline_row_count: number;
+  batch_row_count: number;
+  baseline_sampled: boolean;
+  features_evaluated: number;
+  drifted_features_count: number;
+  moderate_features_count: number;
+  unseen_category_features_count: number;
+  missing_spike_features_count: number;
+  prediction_drift: PredictionDriftSummary | null;
+  features: FeatureDriftItem[];
+  warnings: string[];
+};
+
+export async function analyzeBatchDrift(
+  accessToken: string,
+  experimentId: string,
+  file: File,
+  signal?: AbortSignal,
+): Promise<DriftReportResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/drift`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+      },
+      body: formData,
+      signal,
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(
+      response,
+      `Failed to analyze batch drift (HTTP ${response.status}).`,
+    );
+  }
+
+  return (await response.json()) as DriftReportResponse;
+}
+
 export type ExplanationScope = "profile" | "eda" | "experiment" | "dataset_overview";
 export type ReportType = "full" | "profile_eda" | "experiment";
 export type ReportStyle = "executive" | "technical" | "concise" | "stakeholder";

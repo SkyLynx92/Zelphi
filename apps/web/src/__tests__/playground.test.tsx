@@ -1,10 +1,18 @@
 import type { User } from "@supabase/supabase-js";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { AuthContext, type AuthContextValue } from "@/components/AuthProvider";
 import { PlaygroundWorkspace } from "@/components/PlaygroundWorkspace";
 import type { ExperimentRecord, PreprocessingConfig } from "@/lib/api";
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
 
 let mockSearchParams = new URLSearchParams();
 
@@ -371,6 +379,14 @@ describe("PlaygroundWorkspace", () => {
           { status: 422, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/drift") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            message: "Source training dataset is no longer available for drift analysis.",
+          }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify({ message: "Unexpected call" }), { status: 500 });
     });
 
@@ -425,6 +441,15 @@ describe("PlaygroundWorkspace", () => {
     expect(clickSpy).toHaveBeenCalledTimes(2);
     expect(await screen.findByText('Downloaded "churn_predictions.csv".')).toBeInTheDocument();
 
+    // Non-fatal drift fallback keeps prediction preview & download usable
+    const driftSection = await screen.findByRole("region", { name: "Batch drift analysis" });
+    expect(
+      await within(driftSection).findByText("Drift check unavailable (scoring succeeded)"),
+    ).toBeInTheDocument();
+    expect(
+      within(driftSection).getByRole("button", { name: "Retry Drift Check" }),
+    ).toBeInTheDocument();
+
     // 5. Server validation error surfaces in role="alert"
     fireEvent.click(screen.getByRole("button", { name: "Run Batch Predictions" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -434,5 +459,161 @@ describe("PlaygroundWorkspace", () => {
     // 6. Toggle back to Single Row cleanly
     fireEvent.click(screen.getByRole("button", { name: "Single Row" }));
     expect(screen.getByRole("heading", { name: "Feature Inputs" })).toBeInTheDocument();
+  });
+
+  it("auto-triggers sequential batch drift analysis, renders health banner, prediction drift, and expandable feature distributions", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/experiments?")) {
+        return new Response(
+          JSON.stringify({ items: SUCCEEDED_EXPERIMENTS, limit: 100, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/inference-schema")) {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-cls-1",
+            experiment_name: "Churn Classifier",
+            task_type: "classification",
+            target_column: "churn",
+            best_model_name: "logistic_regression",
+            features: [
+              { name: "tenure", kind: "numeric", default_value: 12.5, options: null },
+              { name: "plan", kind: "categorical", default_value: "pro", options: ["free", "pro"] },
+            ],
+            classes: ["no", "yes"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url.endsWith("/api/v1/experiments/exp-cls-1/predict-batch") &&
+        init?.method === "POST"
+      ) {
+        return new Response(
+          "tenure,plan,predicted_churn,prediction_confidence\n72,enterprise_vip,yes,0.94\n",
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/csv; charset=utf-8",
+              "Content-Disposition": 'attachment; filename="churn_predictions.csv"',
+            },
+          },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/drift") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-cls-1",
+            dataset_id: "ds-1",
+            task_type: "classification",
+            target_column: "churn",
+            overall_status: "significant",
+            baseline_row_count: 200,
+            batch_row_count: 5,
+            baseline_sampled: false,
+            features_evaluated: 2,
+            drifted_features_count: 1,
+            moderate_features_count: 1,
+            unseen_category_features_count: 1,
+            missing_spike_features_count: 0,
+            prediction_drift: {
+              task_type: "classification",
+              target_column: "churn",
+              psi: 0.34,
+              status: "significant",
+              ks_stat: null,
+              ks_pvalue: null,
+              baseline_mean: null,
+              batch_mean: null,
+              baseline_std: null,
+              batch_std: null,
+              unseen_count: 0,
+              unseen_values: [],
+              bins: [
+                { label: "no", baseline_pct: 70, batch_pct: 20 },
+                { label: "yes", baseline_pct: 30, batch_pct: 80 },
+              ],
+            },
+            features: [
+              {
+                feature: "tenure",
+                kind: "numeric",
+                psi: 0.48,
+                status: "significant",
+                ks_stat: 0.72,
+                ks_pvalue: 0.002,
+                missing_rate_baseline: 0.0,
+                missing_rate_batch: 0.0,
+                missing_rate_delta: 0.0,
+                baseline_mean: 12.5,
+                batch_mean: 64.0,
+                baseline_std: 4.0,
+                batch_std: 8.5,
+                unseen_count: 0,
+                unseen_row_pct: 0.0,
+                unseen_values: [],
+                bins: [{ label: "10–20", baseline_pct: 50, batch_pct: 0 }],
+              },
+              {
+                feature: "plan",
+                kind: "categorical",
+                psi: 0.19,
+                status: "moderate",
+                ks_stat: null,
+                ks_pvalue: null,
+                missing_rate_baseline: 0.0,
+                missing_rate_batch: 0.0,
+                missing_rate_delta: 0.0,
+                baseline_mean: null,
+                batch_mean: null,
+                baseline_std: null,
+                batch_std: null,
+                unseen_count: 1,
+                unseen_row_pct: 40.0,
+                unseen_values: ["enterprise_vip"],
+                bins: [{ label: "pro", baseline_pct: 60, batch_pct: 60 }],
+              },
+            ],
+            warnings: ["Batch has fewer than 10 rows; drift scores may be noisy."],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "Unexpected call" }), { status: 500 });
+    });
+
+    renderPlayground();
+
+    await screen.findByLabelText(/tenure/i);
+    fireEvent.click(screen.getByRole("button", { name: "Batch CSV" }));
+
+    const fileInput = screen.getByLabelText("Upload CSV file for batch predictions");
+    const csvFile = new File(["tenure,plan\n72,enterprise_vip\n"], "drift.csv", {
+      type: "text/csv",
+    });
+    fireEvent.change(fileInput, { target: { files: [csvFile] } });
+    fireEvent.click(screen.getByRole("button", { name: "Run Batch Predictions" }));
+
+    const driftSection = await screen.findByRole("region", { name: "Batch drift analysis" });
+    expect(
+      await within(driftSection).findByText("Data Drift & Batch Observability"),
+    ).toBeInTheDocument();
+    expect(within(driftSection).getByText("Drifted Features")).toBeInTheDocument();
+    expect(within(driftSection).getByText(/\/ 2 drifted features/i)).toBeInTheDocument();
+    expect(
+      within(driftSection).getByText("Batch has fewer than 10 rows; drift scores may be noisy."),
+    ).toBeInTheDocument();
+    expect(
+      within(driftSection).getByText("Prediction Drift: Baseline Target vs. Batch Predictions"),
+    ).toBeInTheDocument();
+
+    // First ranked feature ("tenure") is expanded initially; click "plan" to inspect unseen category chip
+    const planToggle = within(driftSection).getByRole("button", { name: /plan/i });
+    fireEvent.click(planToggle);
+    expect(planToggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(driftSection).getByText("Unseen batch categories:")).toBeInTheDocument();
+    expect(within(driftSection).getByText("enterprise_vip")).toBeInTheDocument();
   });
 });

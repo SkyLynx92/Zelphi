@@ -2,20 +2,46 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 import { useAuth } from "@/components/AuthProvider";
+import { useTheme } from "@/components/ThemeProvider";
 import {
+  analyzeBatchDrift,
   formatModelName,
   getExperimentInferenceSchema,
   listExperiments,
   predictBatchWithExperiment,
   predictWithExperiment,
+  type DriftBinItem,
+  type DriftReportResponse,
+  type DriftStatus,
   type ExperimentRecord,
+  type FeatureDriftItem,
   type InferenceFeatureSchema,
   type InferenceSchemaResponse,
   type PredictResponse,
 } from "@/lib/api";
+import { getChartTheme } from "@/lib/theme";
 
 const MAX_BATCH_FILE_BYTES = 5 * 1024 * 1024;
 
@@ -182,8 +208,107 @@ function buildDefaultFormValues(features: InferenceFeatureSchema[]): Record<stri
   return values;
 }
 
+function formatDriftStatusLabel(status: DriftStatus): string {
+  if (status === "significant") return "Significant Drift";
+  if (status === "moderate") return "Moderate Drift";
+  return "Stable";
+}
+
+function driftStatusBadgeClass(status: DriftStatus): string {
+  if (status === "significant") {
+    return "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200";
+  }
+  if (status === "moderate") {
+    return "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200";
+  }
+  return "border-[#3ECF8E]/35 bg-[#E6F4EC] text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]";
+}
+
+function formatDriftMetric(value: number | null | undefined, digits = 3): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return "—";
+  return value.toFixed(digits);
+}
+
+function formatSignedDeltaPct(delta: number): string {
+  const pct = delta * 100;
+  const sign = pct > 0 ? "+" : "";
+  return `${sign}${pct.toFixed(1)}%`;
+}
+
+function DriftComparisonChart({
+  bins,
+  isDark,
+}: {
+  bins: DriftBinItem[];
+  isDark: boolean;
+}) {
+  const chartTheme = getChartTheme(isDark ? "dark" : "light");
+  const tooltipContentStyle = {
+    backgroundColor: isDark ? "#171717" : "#FCFBF8",
+    borderColor: isDark ? "#2E2E2E" : "#E4DFD3",
+    borderRadius: "0.5rem",
+    fontSize: "12px",
+  };
+  const tooltipTextStyle = {
+    color: isDark ? "#F5F5F4" : "#1F1E1B",
+  };
+
+  if (bins.length === 0) {
+    return (
+      <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
+        Distribution chart unavailable for this column.
+      </p>
+    );
+  }
+
+  return (
+    <div className="h-52 w-full">
+      <ResponsiveContainer width="100%" height="100%">
+        <BarChart data={bins} margin={{ top: 8, right: 12, bottom: 8, left: -12 }}>
+          <CartesianGrid stroke={chartTheme.grid} strokeDasharray="3 3" />
+          <XAxis
+            dataKey="label"
+            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+            stroke={chartTheme.axis}
+            interval={0}
+            angle={bins.length > 6 ? -20 : 0}
+            textAnchor={bins.length > 6 ? "end" : "middle"}
+            height={bins.length > 6 ? 48 : 28}
+          />
+          <YAxis
+            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+            stroke={chartTheme.axis}
+            unit="%"
+          />
+          <Tooltip
+            contentStyle={tooltipContentStyle}
+            itemStyle={tooltipTextStyle}
+            labelStyle={tooltipTextStyle}
+            cursor={{ fill: chartTheme.cursorFill }}
+          />
+          <Legend wrapperStyle={{ fontSize: "12px" }} />
+          <Bar
+            dataKey="baseline_pct"
+            name="Baseline (%)"
+            fill={isDark ? "#52525B" : "#9CA3AF"}
+            radius={[3, 3, 0, 0]}
+          />
+          <Bar
+            dataKey="batch_pct"
+            name="Batch (%)"
+            fill={isDark ? "#3ECF8E" : "#006239"}
+            radius={[3, 3, 0, 0]}
+          />
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
 export function PlaygroundWorkspace() {
   const { user, accessToken, loading: authLoading } = useAuth();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
   const searchParams = useSearchParams();
   const requestedExperimentId = searchParams.get("experimentId") ?? "";
 
@@ -203,6 +328,28 @@ export function PlaygroundWorkspace() {
   const [batchStatus, setBatchStatus] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [batchResult, setBatchResult] = useState<BatchPredictionResult | null>(null);
+  const [driftLoading, setDriftLoading] = useState(false);
+  const [driftReport, setDriftReport] = useState<DriftReportResponse | null>(null);
+  const [driftError, setDriftError] = useState<string | null>(null);
+  const [expandedDriftFeature, setExpandedDriftFeature] = useState<string | null>(null);
+  const driftAbortRef = useRef<AbortController | null>(null);
+  const batchRunSeqRef = useRef(0);
+
+  const resetDriftState = useCallback(() => {
+    batchRunSeqRef.current += 1;
+    driftAbortRef.current?.abort();
+    driftAbortRef.current = null;
+    setDriftLoading(false);
+    setDriftReport(null);
+    setDriftError(null);
+    setExpandedDriftFeature(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      driftAbortRef.current?.abort();
+    };
+  }, []);
 
   const loadSucceededExperiments = useCallback(
     async (signal?: AbortSignal) => {
@@ -264,6 +411,7 @@ export function PlaygroundWorkspace() {
     setBatchStatus(null);
     setBatchError(null);
     setBatchResult(null);
+    resetDriftState();
 
     void getExperimentInferenceSchema(accessToken, selectedExperimentId, controller.signal)
       .then((loaded) => {
@@ -284,8 +432,11 @@ export function PlaygroundWorkspace() {
         setLoadingSchema(false);
       });
 
-    return () => controller.abort();
-  }, [accessToken, selectedExperimentId]);
+    return () => {
+      controller.abort();
+      driftAbortRef.current?.abort();
+    };
+  }, [accessToken, selectedExperimentId, resetDriftState]);
 
   const selectedExperiment = useMemo(
     () => experiments.find((exp) => exp.id === selectedExperimentId) ?? null,
@@ -343,6 +494,7 @@ export function PlaygroundWorkspace() {
     setBatchStatus(null);
     setBatchError(null);
     setBatchResult(null);
+    resetDriftState();
     if (!selected) {
       setBatchFile(null);
       return;
@@ -365,17 +517,62 @@ export function PlaygroundWorkspace() {
     setBatchFile(selected);
   }
 
+  const runSequentialDriftCheck = useCallback(
+    async (experimentId: string, file: File, expectedSeq: number) => {
+      if (!accessToken) return;
+      driftAbortRef.current?.abort();
+      const controller = new AbortController();
+      driftAbortRef.current = controller;
+
+      setDriftLoading(true);
+      setDriftError(null);
+      setDriftReport(null);
+      setExpandedDriftFeature(null);
+      try {
+        const report = await analyzeBatchDrift(accessToken, experimentId, file, controller.signal);
+        if (batchRunSeqRef.current !== expectedSeq || controller.signal.aborted) {
+          return;
+        }
+        setDriftReport(report);
+        if (report.features.length > 0) {
+          setExpandedDriftFeature(report.features[0]!.feature);
+        }
+      } catch (error) {
+        if (
+          (error instanceof DOMException && error.name === "AbortError") ||
+          batchRunSeqRef.current !== expectedSeq
+        ) {
+          return;
+        }
+        setDriftError(
+          error instanceof Error ? error.message : "Failed to analyze batch data drift.",
+        );
+      } finally {
+        if (batchRunSeqRef.current === expectedSeq) {
+          setDriftLoading(false);
+        }
+      }
+    },
+    [accessToken],
+  );
+
   async function handleRunBatchPredictions() {
     if (!accessToken || !selectedExperimentId || !batchFile) return;
+    resetDriftState();
+    const currentSeq = batchRunSeqRef.current;
+    const experimentIdForRun = selectedExperimentId;
+    const fileForRun = batchFile;
+
     setBatchRunning(true);
     setBatchError(null);
     setBatchStatus(null);
     setBatchResult(null);
+    let scoredSuccessfully = false;
     try {
       const { blob, filename } = await predictBatchWithExperiment(
         accessToken,
-        selectedExperimentId,
-        batchFile,
+        experimentIdForRun,
+        fileForRun,
       );
       const csvText = await readBlobText(blob);
       const { headers, previewRows, totalRows } = parseCsvPreview(csvText, 20);
@@ -389,12 +586,17 @@ export function PlaygroundWorkspace() {
       setBatchStatus(
         `Scored ${totalRows.toLocaleString()} row${totalRows === 1 ? "" : "s"}. Preview ready below.`,
       );
+      scoredSuccessfully = true;
     } catch (error) {
       setBatchError(
         error instanceof Error ? error.message : "Failed to score batch CSV predictions.",
       );
     } finally {
       setBatchRunning(false);
+    }
+
+    if (scoredSuccessfully && batchRunSeqRef.current === currentSeq) {
+      await runSequentialDriftCheck(experimentIdForRun, fileForRun, currentSeq);
     }
   }
 
@@ -574,6 +776,7 @@ export function PlaygroundWorkspace() {
                 onClick={() => {
                   setMode("single");
                   setBatchResult(null);
+                  resetDriftState();
                 }}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   mode === "single"
@@ -589,6 +792,7 @@ export function PlaygroundWorkspace() {
                 onClick={() => {
                   setMode("batch");
                   setBatchResult(null);
+                  resetDriftState();
                 }}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
                   mode === "batch"
@@ -690,6 +894,7 @@ export function PlaygroundWorkspace() {
                           setBatchError(null);
                           setBatchStatus(null);
                           setBatchResult(null);
+                          resetDriftState();
                         }}
                         className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#5E5A50] hover:bg-[#E4DFD3] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:bg-[#2C2C2C] dark:hover:text-white"
                       >
@@ -717,6 +922,7 @@ export function PlaygroundWorkspace() {
             </section>
 
             {batchResult ? (
+              <>
               <section
                 aria-label="Batch prediction results"
                 className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
@@ -795,6 +1001,282 @@ export function PlaygroundWorkspace() {
                   </table>
                 </div>
               </section>
+
+              <section
+                aria-label="Batch drift analysis"
+                className="space-y-5 rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-6 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E4DFD3] pb-4 dark:border-[#2A2A2A]">
+                  <div>
+                    <h3 className="text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Data Drift &amp; Batch Observability
+                    </h3>
+                    <p className="mt-1 text-xs text-[#5E5A50] dark:text-[#898989]">
+                      Compares incoming batch feature and prediction distributions against the
+                      source training baseline.
+                    </p>
+                  </div>
+                  {driftReport ? (
+                    <span
+                      className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${driftStatusBadgeClass(
+                        driftReport.overall_status,
+                      )}`}
+                    >
+                      {formatDriftStatusLabel(driftReport.overall_status)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {driftLoading ? (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-4 py-3 text-xs font-medium text-[#5E5A50] dark:border-[#2A2A2A] dark:bg-[#222222] dark:text-[#A1A1A1]"
+                  >
+                    Analyzing feature &amp; prediction drift...
+                  </p>
+                ) : driftError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200">
+                    <div>
+                      <p className="font-semibold">Drift check unavailable (scoring succeeded)</p>
+                      <p className="mt-0.5">{driftError}</p>
+                    </div>
+                    {batchFile ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          batchRunSeqRef.current += 1;
+                          void runSequentialDriftCheck(
+                            selectedExperimentId,
+                            batchFile,
+                            batchRunSeqRef.current,
+                          );
+                        }}
+                        className="rounded-lg border border-amber-300 bg-[#FCFBF8] px-3 py-1.5 font-medium text-amber-900 hover:bg-amber-100/70 dark:border-amber-700 dark:bg-[#171717] dark:text-amber-200 dark:hover:bg-amber-950"
+                      >
+                        Retry Drift Check
+                      </button>
+                    ) : null}
+                  </div>
+                ) : driftReport ? (
+                  <div className="space-y-5">
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3.5 py-2.5 dark:border-[#262626] dark:bg-[#222222]">
+                        <p className="text-[11px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                          Drifted Features
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                          {driftReport.drifted_features_count}{" "}
+                          <span className="text-xs font-normal text-[#5E5A50] dark:text-[#898989]">
+                            / {driftReport.features_evaluated} drifted features
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3.5 py-2.5 dark:border-[#262626] dark:bg-[#222222]">
+                        <p className="text-[11px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                          Unseen Categories
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                          {driftReport.unseen_category_features_count}{" "}
+                          <span className="text-xs font-normal text-[#5E5A50] dark:text-[#898989]">
+                            features
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3.5 py-2.5 dark:border-[#262626] dark:bg-[#222222]">
+                        <p className="text-[11px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                          Missing Spikes
+                        </p>
+                        <p className="mt-1 font-mono text-base font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                          {driftReport.missing_spike_features_count}{" "}
+                          <span className="text-xs font-normal text-[#5E5A50] dark:text-[#898989]">
+                            features
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] px-3.5 py-2.5 dark:border-[#262626] dark:bg-[#222222]">
+                        <p className="text-[11px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                          Prediction Drift
+                        </p>
+                        <p className="mt-1 text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                          {driftReport.prediction_drift
+                            ? `${formatDriftStatusLabel(driftReport.prediction_drift.status)} (PSI ${formatDriftMetric(
+                                driftReport.prediction_drift.psi,
+                              )})`
+                            : "Unavailable"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {driftReport.warnings.length > 0 ? (
+                      <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200">
+                        {driftReport.warnings.map((warning) => (
+                          <p key={warning}>{warning}</p>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {driftReport.prediction_drift ? (
+                      <article className="space-y-3 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              Prediction Drift: Baseline Target vs. Batch Predictions
+                            </h4>
+                            <p className="mt-0.5 text-xs text-[#5E5A50] dark:text-[#898989]">
+                              Target{" "}
+                              <span className="font-mono">
+                                {driftReport.prediction_drift.target_column}
+                              </span>{" "}
+                              · Baseline {driftReport.baseline_row_count.toLocaleString()} rows vs.
+                              Batch {driftReport.batch_row_count.toLocaleString()} rows
+                              {driftReport.prediction_drift.baseline_mean !== null &&
+                              driftReport.prediction_drift.batch_mean !== null
+                                ? ` · Mean ${formatDriftMetric(
+                                    driftReport.prediction_drift.baseline_mean,
+                                    2,
+                                  )} → ${formatDriftMetric(
+                                    driftReport.prediction_drift.batch_mean,
+                                    2,
+                                  )}`
+                                : ""}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${driftStatusBadgeClass(
+                              driftReport.prediction_drift.status,
+                            )}`}
+                          >
+                            {formatDriftStatusLabel(driftReport.prediction_drift.status)}
+                          </span>
+                        </div>
+                        <DriftComparisonChart
+                          bins={driftReport.prediction_drift.bins}
+                          isDark={isDark}
+                        />
+                      </article>
+                    ) : null}
+
+                    <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                      <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                        <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]">
+                          <tr>
+                            <th className="px-3 py-2 font-semibold">Feature</th>
+                            <th className="px-3 py-2 font-semibold">Type</th>
+                            <th className="px-3 py-2 font-semibold">PSI</th>
+                            <th className="px-3 py-2 font-semibold">KS / Unseen</th>
+                            <th className="px-3 py-2 font-semibold">Missing Δ</th>
+                            <th className="px-3 py-2 font-semibold">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4DFD3] text-[#1F1E1B] dark:divide-[#2A2A2A] dark:text-[#EDEDED]">
+                          {driftReport.features.map((feat: FeatureDriftItem) => {
+                            const isExpanded = expandedDriftFeature === feat.feature;
+                            return (
+                              <Fragment key={feat.feature}>
+                                <tr className="hover:bg-[#F0ECE3]/60 dark:hover:bg-[#1F1F1F]">
+                                  <td className="px-3 py-2 font-mono font-medium">
+                                    <button
+                                      type="button"
+                                      aria-expanded={isExpanded}
+                                      onClick={() =>
+                                        setExpandedDriftFeature((prev) =>
+                                          prev === feat.feature ? null : feat.feature,
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1.5 text-left hover:text-[#006239] dark:hover:text-[#3ECF8E]"
+                                    >
+                                      <span>{isExpanded ? "▾" : "▸"}</span>
+                                      <span>{feat.feature}</span>
+                                    </button>
+                                  </td>
+                                  <td className="px-3 py-2 capitalize text-[#5E5A50] dark:text-[#A1A1A1]">
+                                    {feat.kind}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono">
+                                    {formatDriftMetric(feat.psi)}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono text-[#5E5A50] dark:text-[#A1A1A1]">
+                                    {feat.kind === "numeric"
+                                      ? feat.ks_stat !== null
+                                        ? `KS ${formatDriftMetric(feat.ks_stat, 2)} (p=${formatDriftMetric(
+                                            feat.ks_pvalue,
+                                            3,
+                                          )})`
+                                        : "—"
+                                      : feat.unseen_count > 0
+                                        ? `${feat.unseen_count} unseen (${feat.unseen_row_pct.toFixed(1)}%)`
+                                        : "0 unseen"}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono">
+                                    {formatSignedDeltaPct(feat.missing_rate_delta)}
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <span
+                                      className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-semibold ${driftStatusBadgeClass(
+                                        feat.status,
+                                      )}`}
+                                    >
+                                      {formatDriftStatusLabel(feat.status)}
+                                    </span>
+                                  </td>
+                                </tr>
+                                {isExpanded ? (
+                                  <tr className="bg-[#F5F2EB]/60 dark:bg-[#121212]/60">
+                                    <td colSpan={6} className="p-4">
+                                      <div className="space-y-3">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5E5A50] dark:text-[#A1A1A1]">
+                                          <span>
+                                            Baseline vs. Batch distribution for{" "}
+                                            <span className="font-mono font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                                              {feat.feature}
+                                            </span>
+                                          </span>
+                                          {feat.kind === "numeric" &&
+                                          feat.baseline_mean !== null &&
+                                          feat.batch_mean !== null ? (
+                                            <span className="font-mono">
+                                              Mean: {formatDriftMetric(feat.baseline_mean, 2)} →{" "}
+                                              {formatDriftMetric(feat.batch_mean, 2)} | Std:{" "}
+                                              {formatDriftMetric(feat.baseline_std, 2)} →{" "}
+                                              {formatDriftMetric(feat.batch_std, 2)}
+                                            </span>
+                                          ) : null}
+                                        </div>
+
+                                        {feat.unseen_values.length > 0 ? (
+                                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                            <span className="font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                                              Unseen batch categories:
+                                            </span>
+                                            {feat.unseen_values.map((val) => (
+                                              <span
+                                                key={val}
+                                                className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200"
+                                              >
+                                                {val}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        ) : null}
+
+                                        <DriftComparisonChart bins={feat.bins} isDark={isDark} />
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ) : null}
+                              </Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+              </>
             ) : null}
             </>
           ) : (

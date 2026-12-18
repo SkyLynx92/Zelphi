@@ -3,6 +3,7 @@
 import math
 import re
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from io import BytesIO, StringIO
@@ -155,9 +156,17 @@ def load_dataset_dataframe(
     file_type: SupportedFileType,
     *,
     max_bytes: int = 10 * 1024 * 1024,
+    usecols: list[str] | Callable[[Any], bool] | None = None,
+    nrows: int | None = None,
 ) -> pd.DataFrame:
     """Load an immutable CSV or XLSX payload into a DataFrame safely."""
-    return _load_dataframe(raw_bytes, file_type, max_bytes=max_bytes)
+    return _load_dataframe(
+        raw_bytes,
+        file_type,
+        max_bytes=max_bytes,
+        usecols=usecols,
+        nrows=nrows,
+    )
 
 
 def _load_dataframe(
@@ -165,12 +174,18 @@ def _load_dataframe(
     file_type: SupportedFileType,
     *,
     max_bytes: int,
+    usecols: list[str] | Callable[[Any], bool] | None = None,
     nrows: int | None = None,
 ) -> pd.DataFrame:
     if file_type == "csv":
         text = _decode_csv_text(raw_bytes)
         try:
-            return pd.read_csv(StringIO(text), low_memory=False, nrows=nrows)
+            return pd.read_csv(
+                StringIO(text),
+                low_memory=False,
+                usecols=usecols,
+                nrows=nrows,
+            )
         except Exception as exc:
             raise DatasetValidationError(
                 "Malformed CSV file could not be parsed.",
@@ -180,7 +195,12 @@ def _load_dataframe(
 
     _validate_xlsx_container(raw_bytes, max_bytes=max_bytes)
     try:
-        return pd.read_excel(BytesIO(raw_bytes), engine="openpyxl", nrows=nrows)
+        return pd.read_excel(
+            BytesIO(raw_bytes),
+            engine="openpyxl",
+            usecols=usecols,
+            nrows=nrows,
+        )
     except DatasetValidationError:
         raise
     except Exception as exc:

@@ -108,6 +108,12 @@ def _extract_feature_groups(
     return numeric_features, categorical_features, numeric_transformer, categorical_transformer
 
 
+def extract_feature_groups(pipeline: Pipeline) -> tuple[list[str], list[str]]:
+    """Extract ordered numeric and categorical feature names from a fitted Pipeline."""
+    numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
+    return numeric_features, categorical_features
+
+
 def _to_native_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -534,3 +540,47 @@ def iter_batch_prediction_csv_chunks(
             orig_chunk[pred_col] = np.round(np.asarray(preds, dtype=float), 6)
 
         yield orig_chunk.to_csv(index=False, header=(start == 0))
+
+
+def predict_batch_values(
+    pipeline: Pipeline,
+    task_type: str,
+    df: pd.DataFrame,
+    *,
+    chunk_size: int = DEFAULT_BATCH_CHUNK_SIZE,
+) -> np.ndarray[Any, Any]:
+    """Score a validated DataFrame in bounded chunks and return a 1D predictions array."""
+    numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
+    expected_cols = [*numeric_features, *categorical_features]
+    step = max(1, chunk_size)
+    parts: list[np.ndarray[Any, Any]] = []
+
+    for start in range(0, len(df), step):
+        orig_chunk = df.iloc[start : start + step]
+        aligned_data = {
+            col: (
+                orig_chunk[col]
+                if col in orig_chunk.columns
+                else pd.Series(np.nan, index=orig_chunk.index)
+            )
+            for col in expected_cols
+        }
+        aligned_df = pd.DataFrame(aligned_data, index=orig_chunk.index)
+        x_chunk = _prepare_feature_frame(aligned_df, numeric_features, categorical_features)
+
+        try:
+            preds = pipeline.predict(x_chunk)
+        except Exception as exc:
+            raise InferenceValidationError(
+                "PREDICTION_FAILED",
+                "Model batch prediction failed for rows in the uploaded CSV.",
+            ) from exc
+
+        if task_type == "classification":
+            parts.append(np.asarray([str(val) for val in preds], dtype=object))
+        else:
+            parts.append(np.asarray(preds, dtype=np.float32))
+
+    if not parts:
+        return np.empty(0, dtype=object if task_type == "classification" else np.float32)
+    return np.concatenate(parts)

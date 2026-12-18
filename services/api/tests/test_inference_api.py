@@ -1,8 +1,11 @@
 """API tests for interactive inference schema extraction and single-row prediction."""
 
 import io
+from typing import cast
+from uuid import UUID
 
 import pandas as pd
+from fastapi import FastAPI
 
 from services.api.tests.test_experiments_api import _build_client, _upload_training_csv
 
@@ -310,3 +313,148 @@ def test_batch_csv_prediction_streaming_and_security() -> None:
     reg_df = pd.read_csv(io.StringIO(reg_batch.text))
     assert list(reg_df.columns) == ["age", "salary", "city", "churn", "predicted_score"]
     assert len(reg_df) == 2
+
+
+def test_batch_drift_endpoint_validation_isolation_and_missing_dataset() -> None:
+    """Verify /drift computes drift, enforces auth/RLS, and handles missing baselines."""
+    client, headers_a, headers_b, _ = _build_client()
+    _, dataset_id = _upload_training_csv(client, headers_a)
+
+    cls_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Drift Churn Classifier",
+            "task_type": "classification",
+            "target_column": "churn",
+            "models": ["logistic_regression"],
+        },
+    )
+    assert cls_resp.status_code == 202
+    cls_id = cls_resp.json()["id"]
+
+    reg_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Drift Score Regressor",
+            "task_type": "regression",
+            "target_column": "score",
+            "models": ["ridge_regression"],
+        },
+    )
+    assert reg_resp.status_code == 202
+    reg_id = reg_resp.json()["id"]
+
+    shifted_cls_csv = (
+        "age,salary,city,score\n"
+        + "\n".join(f"{75 + i},{180000 + i * 1000},Tokyo,{95 + i}" for i in range(12))
+        + "\n"
+    ).encode("utf-8")
+
+    # 401 unauthenticated
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/drift",
+            files={"file": ("batch.csv", shifted_cls_csv, "text/csv")},
+        ).status_code
+        == 401
+    )
+
+    # 404 cross-user isolation
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/drift",
+            headers=headers_b,
+            files={"file": ("batch.csv", shifted_cls_csv, "text/csv")},
+        ).status_code
+        == 404
+    )
+
+    # 415 non-CSV upload
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/drift",
+            headers=headers_a,
+            files={"file": ("batch.txt", shifted_cls_csv, "text/plain")},
+        ).status_code
+        == 415
+    )
+
+    # 422 missing all model features
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/drift",
+            headers=headers_a,
+            files={"file": ("bad.csv", b"foo,bar\n1,2\n", "text/csv")},
+        ).status_code
+        == 422
+    )
+
+    # 422 exceeding 5,000 rows
+    too_many_rows = b"age,salary\n" + (b"30,60000\n" * 5_001)
+    assert (
+        client.post(
+            f"/api/v1/experiments/{cls_id}/drift",
+            headers=headers_a,
+            files={"file": ("too_many.csv", too_many_rows, "text/csv")},
+        ).status_code
+        == 422
+    )
+
+    # Valid classification drift response
+    cls_drift = client.post(
+        f"/api/v1/experiments/{cls_id}/drift",
+        headers=headers_a,
+        files={"file": ("shifted.csv", shifted_cls_csv, "text/csv")},
+    )
+    assert cls_drift.status_code == 200
+    cls_body = cls_drift.json()
+    assert cls_body["experiment_id"] == cls_id
+    assert cls_body["dataset_id"] == dataset_id
+    assert cls_body["task_type"] == "classification"
+    assert cls_body["target_column"] == "churn"
+    assert cls_body["overall_status"] == "significant"
+    assert cls_body["batch_row_count"] == 12
+    assert cls_body["features_evaluated"] == 4
+    assert cls_body["unseen_category_features_count"] == 1
+    assert cls_body["prediction_drift"]["task_type"] == "classification"
+    by_feature = {f["feature"]: f for f in cls_body["features"]}
+    assert "Tokyo" in by_feature["city"]["unseen_values"]
+    assert by_feature["age"]["psi"] is not None
+
+    # Valid regression drift response
+    reg_csv = (
+        "age,salary,city,churn\n"
+        + "\n".join(f"{30 + i},{60000 + i * 500},LA,no" for i in range(12))
+        + "\n"
+    ).encode("utf-8")
+    reg_drift = client.post(
+        f"/api/v1/experiments/{reg_id}/drift",
+        headers=headers_a,
+        files={"file": ("reg.csv", reg_csv, "text/csv")},
+    )
+    assert reg_drift.status_code == 200
+    reg_body = reg_drift.json()
+    assert reg_body["task_type"] == "regression"
+    assert reg_body["prediction_drift"]["task_type"] == "regression"
+    assert reg_body["prediction_drift"]["baseline_mean"] is not None
+    assert reg_body["prediction_drift"]["batch_mean"] is not None
+
+    # Missing/deleted source dataset returns clean 404 without breaking /predict-batch
+    app = cast(FastAPI, client.app)
+    app.state.dataset_repository._rows.pop(UUID(dataset_id))
+    missing_base = client.post(
+        f"/api/v1/experiments/{cls_id}/drift",
+        headers=headers_a,
+        files={"file": ("shifted.csv", shifted_cls_csv, "text/csv")},
+    )
+    assert missing_base.status_code == 404
+    assert "no longer available" in missing_base.json()["message"].lower()
+
+    still_ok_batch = client.post(
+        f"/api/v1/experiments/{cls_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("shifted.csv", shifted_cls_csv, "text/csv")},
+    )
+    assert still_ok_batch.status_code == 200

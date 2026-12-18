@@ -851,3 +851,75 @@ class AnomalyRunResponse(BaseModel):
     points: list[AnomalyPointItem]
     warnings: list[str]
     random_seed: int
+
+
+DriftStatus = Literal["stable", "moderate", "significant"]
+
+
+class DriftBinItem(BaseModel):
+    """Aligned baseline vs. batch percentage bin for numeric or categorical comparisons."""
+
+    label: str
+    baseline_pct: float
+    batch_pct: float
+
+
+class FeatureDriftItem(BaseModel):
+    """Per-feature drift metrics and chart distribution comparing batch vs. baseline."""
+
+    feature: str
+    kind: Literal["numeric", "categorical"]
+    psi: float | None = None
+    status: DriftStatus
+    ks_stat: float | None = None
+    ks_pvalue: float | None = None
+    missing_rate_baseline: float
+    missing_rate_batch: float
+    missing_rate_delta: float
+    baseline_mean: float | None = None
+    batch_mean: float | None = None
+    baseline_std: float | None = None
+    batch_std: float | None = None
+    unseen_count: int = 0
+    unseen_row_pct: float = 0.0
+    unseen_values: list[str] = Field(default_factory=list)
+    bins: list[DriftBinItem] = Field(default_factory=list)
+
+
+class PredictionDriftSummary(BaseModel):
+    """Target baseline vs. batch prediction distribution shift summary."""
+
+    task_type: TaskType
+    target_column: str
+    psi: float | None = None
+    status: DriftStatus
+    ks_stat: float | None = None
+    ks_pvalue: float | None = None
+    baseline_mean: float | None = None
+    batch_mean: float | None = None
+    baseline_std: float | None = None
+    batch_std: float | None = None
+    unseen_count: int = 0
+    unseen_values: list[str] = Field(default_factory=list)
+    bins: list[DriftBinItem] = Field(default_factory=list)
+
+
+class DriftReportResponse(BaseModel):
+    """Structured Data Drift & Batch Observability report for a scored CSV batch."""
+
+    experiment_id: UUID
+    dataset_id: UUID
+    task_type: TaskType
+    target_column: str
+    overall_status: DriftStatus
+    baseline_row_count: int
+    batch_row_count: int
+    baseline_sampled: bool
+    features_evaluated: int
+    drifted_features_count: int
+    moderate_features_count: int
+    unseen_category_features_count: int
+    missing_spike_features_count: int
+    prediction_drift: PredictionDriftSummary | None = None
+    features: list[FeatureDriftItem] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
