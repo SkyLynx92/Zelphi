@@ -238,6 +238,16 @@ def build_deterministic_fallback_explanation(
         key_points.append(
             f"Best model: {best_model} ({primary_metric}={best_val}) vs baseline ({baseline_val})."
         )
+        forecast_meta = experiment.get("forecast")
+        if isinstance(forecast_meta, dict):
+            key_points.append(
+                f"Chronological forecast on '{forecast_meta.get('time_column')}' "
+                f"({forecast_meta.get('inferred_frequency')} cadence, "
+                f"horizon={forecast_meta.get('forecast_horizon')}): "
+                f"sMAPE={forecast_meta.get('best_smape')}%, "
+                f"skill_vs_naive={forecast_meta.get('skill_vs_naive_pct')}%, "
+                f"exogenous={forecast_meta.get('exogenous_strategy')}."
+            )
         warnings = experiment.get("warnings") or []
         for warn in warnings[:3]:
             caveats.append(str(warn))
@@ -433,6 +443,30 @@ class DisabledExplanationService:
         )
 
 
+def _sanitize_grounded_summary_for_llm(grounded_summary: dict[str, Any]) -> dict[str, Any]:
+    """Ensure large forecast timeline arrays are stripped before sending JSON to external LLMs."""
+    exp = grounded_summary.get("experiment")
+    if not isinstance(exp, dict):
+        return grounded_summary
+    raw_forecast = exp.get("forecast")
+    if not isinstance(raw_forecast, dict):
+        return grounded_summary
+
+    compact_forecast = {
+        "time_column": raw_forecast.get("time_column"),
+        "inferred_frequency": raw_forecast.get("inferred_frequency"),
+        "forecast_horizon": raw_forecast.get("forecast_horizon"),
+        "best_smape": raw_forecast.get("best_smape"),
+        "skill_vs_naive_pct": raw_forecast.get("skill_vs_naive_pct"),
+        "exogenous_strategy": raw_forecast.get("exogenous_strategy"),
+        "naive_baseline": raw_forecast.get("naive_baseline"),
+    }
+    return {
+        **grounded_summary,
+        "experiment": {**exp, "forecast": compact_forecast},
+    }
+
+
 class GroqExplanationService:
     """Server-side Groq OpenAI-compatible API client with strict grounding and fallback."""
 
@@ -479,8 +513,9 @@ class GroqExplanationService:
                 f"Report style preset ({normalized_style}): "
                 f"{REPORT_STYLE_DIRECTIVES[normalized_style]}"
             )
+        prompt_summary = _sanitize_grounded_summary_for_llm(grounded_summary)
         user_prompt_sections.append(
-            f"Computed summary JSON:\n{json.dumps(grounded_summary, sort_keys=True)}"
+            f"Computed summary JSON:\n{json.dumps(prompt_summary, sort_keys=True)}"
         )
         if question and question.strip():
             user_prompt_sections.append(f"User question: {question.strip()}")

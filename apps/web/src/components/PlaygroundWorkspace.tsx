@@ -442,6 +442,9 @@ export function PlaygroundWorkspace() {
     () => experiments.find((exp) => exp.id === selectedExperimentId) ?? null,
     [experiments, selectedExperimentId],
   );
+  const isChronologicalForecast =
+    selectedExperiment?.config_json?.split_strategy === "chronological";
+  const forecastMeta = selectedExperiment?.metrics_json?.forecast ?? null;
 
   function handleResetDefaults() {
     if (!schema) return;
@@ -763,6 +766,33 @@ export function PlaygroundWorkspace() {
               </div>
             </div>
           </section>
+
+          {isChronologicalForecast && selectedExperiment ? (
+            <div
+              role="note"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#3ECF8E]/35 bg-[#E6F4EC]/70 px-4 py-3 text-xs text-[#1F1E1B] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/15 dark:text-[#EDEDED]"
+            >
+              <div>
+                <p className="font-semibold text-[#006239] dark:text-[#3ECF8E]">
+                  Chronological Forecast Mode
+                </p>
+                <p className="mt-0.5 text-[#5E5A50] dark:text-[#A1A1A1]">
+                  Single-Row defaults are pre-populated for the next period (t+1
+                  {forecastMeta?.forecast_start_timestamp
+                    ? `: ${forecastMeta.forecast_start_timestamp}`
+                    : ""}
+                  ). Batch CSV and Drift automatically derive calendar features from{" "}
+                  <span className="font-mono">{forecastMeta?.time_column ?? selectedExperiment.config_json?.time_column ?? "time_column"}</span>.
+                </p>
+              </div>
+              <Link
+                href={`/datasets/${selectedExperiment.dataset_id}`}
+                className="shrink-0 rounded-lg border border-[#3ECF8E]/40 bg-[#FCFBF8] px-3 py-1.5 font-medium text-[#006239] hover:bg-[#F0ECE3] dark:bg-[#171717] dark:text-[#3ECF8E] dark:hover:bg-[#232323]"
+              >
+                Open Model Lab Chart
+              </Link>
+            </div>
+          ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div

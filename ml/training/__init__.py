@@ -1,6 +1,12 @@
 """Zelphi Milestone 5 supervised ML training & target inspection engine."""
 
-from ml.training.config import CLASSIFICATION_MODELS, REGRESSION_MODELS, TaskType, TrainingConfig
+from ml.training.config import (
+    CLASSIFICATION_MODELS,
+    REGRESSION_MODELS,
+    SplitStrategy,
+    TaskType,
+    TrainingConfig,
+)
 from ml.training.diagnostics import (
     build_binary_calibration,
     build_binary_threshold_curve,
@@ -32,6 +38,7 @@ __all__ = [
     "MAX_BATCH_PREDICTION_ROWS",
     "MAX_MODEL_ARTIFACT_BYTES",
     "REGRESSION_MODELS",
+    "SplitStrategy",
     "TaskType",
     "TrainingConfig",
     "TrainingValidationError",

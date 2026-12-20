@@ -473,6 +473,12 @@ def inspect_target_column(
                         f"on {pct}% of rows."
                     )
 
+    from ml.forecasting import detect_time_candidates
+
+    time_candidates, recommended_time_column = detect_time_candidates(
+        working, target_column, type_map
+    )
+
     return {
         "target_column": target_column,
         "inferred_target_type": target_type,
@@ -486,6 +492,8 @@ def inspect_target_column(
         "numeric_summary": numeric_summary,
         "imbalance_warning": imbalance_warning,
         "leakage_warnings": leakage_warnings,
+        "time_candidates": time_candidates,
+        "recommended_time_column": recommended_time_column,
     }
 
 
@@ -497,6 +505,16 @@ def train_and_evaluate(
     max_training_rows: int | None = None,
 ) -> tuple[dict[str, Any], bytes]:
     """Train baseline and selected models using Milestone 4 preprocessing and held-out split."""
+    if config.split_strategy == "chronological":
+        from ml.forecasting import train_chronological_forecast
+
+        return train_chronological_forecast(
+            df,
+            config,
+            schema_columns=schema_columns,
+            max_training_rows=max_training_rows,
+        )
+
     working = df.copy(deep=True)
     working.columns = [str(col) for col in working.columns]
 

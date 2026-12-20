@@ -301,11 +301,25 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
         if isinstance(item, dict) and item.get("feature") is not None
     ]
 
-    return {
+    compact_forecast: dict[str, Any] | None = None
+    raw_forecast = metrics.get("forecast")
+    if isinstance(raw_forecast, dict):
+        compact_forecast = {
+            "time_column": raw_forecast.get("time_column"),
+            "inferred_frequency": raw_forecast.get("inferred_frequency"),
+            "forecast_horizon": raw_forecast.get("forecast_horizon"),
+            "best_smape": raw_forecast.get("best_smape"),
+            "skill_vs_naive_pct": raw_forecast.get("skill_vs_naive_pct"),
+            "exogenous_strategy": raw_forecast.get("exogenous_strategy"),
+            "naive_baseline": _as_dict(raw_forecast.get("naive_baseline")),
+        }
+
+    summary_payload: dict[str, Any] = {
         "experiment_id": str(experiment.get("id", "")),
         "name": experiment.get("name"),
         "status": experiment.get("status"),
         "task_type": experiment.get("task_type"),
+        "split_strategy": config.get("split_strategy", "random"),
         "target_column": experiment.get("target_column"),
         "primary_metric": metrics.get("primary_metric"),
         "cv_folds": cv_folds,
@@ -324,6 +338,9 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
         "warnings": _as_list(metrics.get("warnings"))[:10],
         "disclosure": metrics.get("disclosure"),
     }
+    if compact_forecast is not None:
+        summary_payload["forecast"] = compact_forecast
+    return summary_payload
 
 
 def build_grounded_summary(

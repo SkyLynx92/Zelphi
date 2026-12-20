@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from ml.preprocessing.config import PreprocessingConfig
 
 TaskType = Literal["classification", "regression"]
+SplitStrategy = Literal["random", "chronological"]
 
 CLASSIFICATION_MODELS: tuple[str, ...] = (
     "dummy_classifier",
@@ -36,6 +37,10 @@ class TrainingConfig(BaseModel):
     random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
     stratify: bool = True
     cv_folds: Literal[3, 5] | None = None
+    split_strategy: SplitStrategy = "random"
+    time_column: str | None = Field(default=None, max_length=255)
+    forecast_horizon: int = Field(default=14, ge=1, le=60)
+    enable_lag_features: bool = True
     preprocessing: PreprocessingConfig = Field(default_factory=PreprocessingConfig)
 
     @field_validator("target_column")
@@ -47,9 +52,29 @@ class TrainingConfig(BaseModel):
             raise ValueError("Target column must not be blank.")
         return trimmed
 
+    @field_validator("time_column")
+    @classmethod
+    def normalize_time_column(cls, value: str | None) -> str | None:
+        """Trim time column name and convert blank strings to None."""
+        if value is None:
+            return None
+        trimmed = value.strip()
+        return trimmed or None
+
     @model_validator(mode="after")
     def validate_models_and_sync_preprocessing(self) -> "TrainingConfig":
         """Validate task-appropriate models, inject baseline if omitted, and sync split/target."""
+        if self.split_strategy == "chronological":
+            if self.task_type != "regression":
+                raise ValueError("Chronological forecasting requires task_type='regression'.")
+            if self.time_column is None:
+                raise ValueError("time_column is required when split_strategy='chronological'.")
+            if self.time_column == self.target_column:
+                raise ValueError("time_column cannot be the same as target_column.")
+            if self.time_column in self.preprocessing.drop_columns:
+                raise ValueError("time_column cannot be listed in preprocessing.drop_columns.")
+            self.stratify = False
+
         allowed = (
             set(CLASSIFICATION_MODELS)
             if self.task_type == "classification"

@@ -1340,6 +1340,21 @@ export async function exportAnomalyCsv(
 }
 
 export type TaskType = "classification" | "regression";
+export type SplitStrategy = "random" | "chronological";
+
+export type TimeCandidateInfo = {
+  column: string;
+  valid_ratio: number;
+  unique_timestamps: number;
+  min_timestamp: string;
+  max_timestamp: string;
+  inferred_frequency: string;
+  median_step_seconds: number;
+  regularity_ratio: number;
+  has_duplicates: boolean;
+  duplicate_count: number;
+  panel_warning: string | null;
+};
 
 export type TargetInspectResponse = {
   dataset_id: string;
@@ -1355,6 +1370,8 @@ export type TargetInspectResponse = {
   numeric_summary: Record<string, number | null> | null;
   imbalance_warning: string | null;
   leakage_warnings: string[];
+  time_candidates?: TimeCandidateInfo[];
+  recommended_time_column?: string | null;
 };
 
 export type TrainedModelResult = {
@@ -1388,9 +1405,53 @@ export type TrainedModelResult = {
     rmse?: number | null;
     r2?: number | null;
     r2_note?: string | null;
+    smape?: number | null;
+    skill_vs_naive_pct?: number | null;
     actual_vs_predicted?: { actual: number | null; predicted: number | null }[];
     residuals?: { predicted: number | null; residual: number | null }[];
   };
+};
+
+export type ForecastMetricsPayload = {
+  time_column: string;
+  inferred_frequency: string;
+  median_step_seconds: number;
+  regularity_ratio: number;
+  has_duplicates: boolean;
+  duplicate_count: number;
+  forecast_horizon: number;
+  enable_lag_features: boolean;
+  include_hour?: boolean;
+  lag_columns: string[];
+  calendar_columns: string[];
+  expected_ts_features?: string[];
+  exogenous_columns: string[];
+  exogenous_strategy: "carry_forward_last_observed" | "pure_autoregressive_calendar" | string;
+  split_timestamp: string;
+  forecast_start_timestamp: string;
+  residual_std: number | null;
+  best_smape: number | null;
+  skill_vs_naive_pct: number | null;
+  naive_baseline: {
+    rmse: number | null;
+    mae: number | null;
+    smape: number | null;
+  };
+  next_step_defaults?: Record<string, string | number | null>;
+  train_tail: { timestamp: string; actual: number | null }[];
+  held_out: {
+    timestamp: string;
+    actual: number | null;
+    predicted: number | null;
+    naive?: number | null;
+  }[];
+  future: {
+    step: number;
+    timestamp: string;
+    forecast: number | null;
+    lower_95: number | null;
+    upper_95: number | null;
+  }[];
 };
 
 export type FeatureImportanceItem = {
@@ -1474,6 +1535,7 @@ export type ExperimentMetricsPayload = {
   best_model_display_name: string;
   baseline_model_name: string;
   split: {
+    split_strategy?: SplitStrategy;
     rows_before_cleaning: number;
     rows_after_cleaning: number;
     train_rows: number;
@@ -1492,6 +1554,7 @@ export type ExperimentMetricsPayload = {
   calibration?: BinaryCalibration | null;
   top_errors?: TopErrorRow[] | null;
   feature_bounds?: Record<string, FeatureBoundItem> | null;
+  forecast?: ForecastMetricsPayload | null;
   warnings: string[];
   disclosure: string;
 };
@@ -1515,6 +1578,10 @@ export type ExperimentRecord = {
     random_seed: number;
     stratify: boolean;
     cv_folds?: 3 | 5 | null;
+    split_strategy?: SplitStrategy;
+    time_column?: string | null;
+    forecast_horizon?: number;
+    enable_lag_features?: boolean;
     preprocessing: PreprocessingConfig;
   };
   metrics_json: ExperimentMetricsPayload | null;
@@ -1592,6 +1659,10 @@ export async function createExperiment(
     random_seed?: number;
     stratify?: boolean;
     cv_folds?: 3 | 5 | null;
+    split_strategy?: SplitStrategy;
+    time_column?: string | null;
+    forecast_horizon?: number;
+    enable_lag_features?: boolean;
     preprocessing_config_id?: string | null;
     preprocessing?: PreprocessingConfig | null;
   },

@@ -458,3 +458,88 @@ def test_batch_drift_endpoint_validation_isolation_and_missing_dataset() -> None
         files={"file": ("shifted.csv", shifted_cls_csv, "text/csv")},
     )
     assert still_ok_batch.status_code == 200
+
+
+def test_chronological_forecast_inference_batch_and_drift_compatibility() -> None:
+    """Verify /inference-schema next_step_defaults, /predict, /predict-batch, and /drift."""
+    from datetime import UTC, datetime, timedelta
+
+    client, headers_a, _, _ = _build_client()
+    proj_resp = client.post("/api/v1/projects", headers=headers_a, json={"name": "TS Infer Proj"})
+    assert proj_resp.status_code == 201
+    proj_id = proj_resp.json()["id"]
+
+    rows = ["order_date,sales"]
+    for i in range(45):
+        day = (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=i)).strftime("%Y-%m-%d")
+        rows.append(f"{day},{round(50.0 + i * 2.0, 2)}")
+    ts_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("univariate_ts.csv", ts_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    dataset_id = ds_resp.json()["id"]
+
+    exp_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Univariate Sales Forecast",
+            "task_type": "regression",
+            "target_column": "sales",
+            "models": ["ridge_regression"],
+            "split_strategy": "chronological",
+            "time_column": "order_date",
+            "forecast_horizon": 5,
+            "enable_lag_features": True,
+        },
+    )
+    assert exp_resp.status_code == 202
+    exp_body = exp_resp.json()
+    exp_id = exp_body["id"]
+
+    fetched = client.get(f"/api/v1/experiments/{exp_id}", headers=headers_a)
+    assert fetched.status_code == 200
+    expected_next_lag1 = fetched.json()["metrics_json"]["forecast"]["next_step_defaults"][
+        "ts_lag_1"
+    ]
+
+    schema_resp = client.get(f"/api/v1/experiments/{exp_id}/inference-schema", headers=headers_a)
+    assert schema_resp.status_code == 200
+    schema_feats = {item["name"]: item for item in schema_resp.json()["features"]}
+    assert "ts_lag_1" in schema_feats
+    assert schema_feats["ts_lag_1"]["default_value"] == expected_next_lag1
+
+    single_inputs = {name: item["default_value"] for name, item in schema_feats.items()}
+    pred_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/predict",
+        headers=headers_a,
+        json={"inputs": single_inputs},
+    )
+    assert pred_resp.status_code == 200
+    assert isinstance(pred_resp.json()["predicted_value"], (int, float))
+
+    # Upload raw CSV with ONLY order_date (zero synthesized ts_* columns): both /predict-batch and
+    # /drift must augment calendar features seamlessly and return 200 OK.
+    future_csv = b"order_date\n2026-02-15\n2026-02-16\n2026-02-17\n2026-02-18\n2026-02-19\n"
+    batch_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("future_dates.csv", future_csv, "text/csv")},
+    )
+    assert batch_resp.status_code == 200
+    assert "predicted_sales" in batch_resp.text.splitlines()[0]
+    assert len(batch_resp.text.strip().splitlines()) == 6
+
+    drift_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/drift",
+        headers=headers_a,
+        files={"file": ("future_dates.csv", future_csv, "text/csv")},
+    )
+    assert drift_resp.status_code == 200
+    drift_body = drift_resp.json()
+    assert drift_body["batch_row_count"] == 5
+    assert drift_body["features_evaluated"] >= 5

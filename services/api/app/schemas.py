@@ -387,6 +387,8 @@ class TargetInspectResponse(BaseModel):
     numeric_summary: dict[str, float | None] | None = None
     imbalance_warning: str | None = None
     leakage_warnings: list[str]
+    time_candidates: list[dict[str, Any]] = Field(default_factory=list)
+    recommended_time_column: str | None = None
 
 
 class ExperimentCreateRequest(BaseModel):
@@ -400,6 +402,10 @@ class ExperimentCreateRequest(BaseModel):
     random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
     stratify: bool = True
     cv_folds: Literal[3, 5] | None = None
+    split_strategy: Literal["random", "chronological"] = "random"
+    time_column: str | None = Field(default=None, max_length=255)
+    forecast_horizon: int = Field(default=14, ge=1, le=60)
+    enable_lag_features: bool = True
     preprocessing_config_id: UUID | None = None
     preprocessing: PreprocessingConfig | None = None
 
@@ -407,6 +413,15 @@ class ExperimentCreateRequest(BaseModel):
     @classmethod
     def normalize_name(cls, value: str | None) -> str | None:
         """Trim experiment name and convert blank strings to None."""
+        if value is None:
+            return None
+        trimmed = value.strip()
+        return trimmed or None
+
+    @field_validator("time_column")
+    @classmethod
+    def normalize_time_column(cls, value: str | None) -> str | None:
+        """Trim time column name and convert blank strings to None."""
         if value is None:
             return None
         trimmed = value.strip()

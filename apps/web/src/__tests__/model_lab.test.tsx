@@ -967,4 +967,283 @@ describe("DatasetModelLabPanel", () => {
     const slider = screen.getByLabelText("Decision threshold") as HTMLInputElement;
     expect(slider.value).toBe("0.8");
   });
+
+  it("supports chronological forecasting mode toggle, forecast timeline, naive skill, and CSV download", async () => {
+    const forecastExp = {
+      id: "exp-ts-1",
+      project_id: "proj-1",
+      dataset_id: "ds-1",
+      preprocessing_config_id: null,
+      job_id: "job-ts-1",
+      owner_id: "u-1",
+      name: "Daily Sales Forecast",
+      task_type: "regression",
+      target_column: "sales",
+      status: "succeeded",
+      config_json: {
+        task_type: "regression",
+        target_column: "sales",
+        models: ["dummy_regressor", "ridge_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: false,
+        cv_folds: 3,
+        split_strategy: "chronological",
+        time_column: "order_date",
+        forecast_horizon: 7,
+        enable_lag_features: true,
+        preprocessing: {},
+      },
+      metrics_json: {
+        task_type: "regression",
+        target_column: "sales",
+        primary_metric: "rmse",
+        cv_folds: 3,
+        cv_metric: "rmse",
+        best_model_name: "ridge_regression",
+        best_model_display_name: "Ridge Regression",
+        baseline_model_name: "dummy_regressor",
+        split: {
+          split_strategy: "chronological",
+          rows_before_cleaning: 60,
+          rows_after_cleaning: 60,
+          train_rows: 34,
+          test_rows: 12,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: false,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [],
+        models: [
+          {
+            model_name: "ridge_regression",
+            display_name: "Ridge Regression",
+            is_baseline: false,
+            cv_mean: 2.1,
+            cv_std: 0.3,
+            metrics: {
+              rmse: 1.85,
+              mae: 1.42,
+              mse: 3.42,
+              r2: 0.981,
+              smape: 1.12,
+              skill_vs_naive_pct: 42.5,
+            },
+          },
+        ],
+        forecast: {
+          time_column: "order_date",
+          inferred_frequency: "daily",
+          median_step_seconds: 86400,
+          regularity_ratio: 1,
+          has_duplicates: false,
+          duplicate_count: 0,
+          forecast_horizon: 7,
+          enable_lag_features: true,
+          lag_columns: ["ts_lag_1"],
+          calendar_columns: ["ts_year"],
+          exogenous_columns: [],
+          exogenous_strategy: "pure_autoregressive_calendar",
+          split_timestamp: "2026-02-15",
+          forecast_start_timestamp: "2026-02-27",
+          residual_std: 1.5,
+          best_smape: 1.12,
+          skill_vs_naive_pct: 42.5,
+          naive_baseline: { rmse: 3.22, mae: 2.5, smape: 2.4 },
+          train_tail: [{ timestamp: "2026-02-14", actual: 180.0 }],
+          held_out: [{ timestamp: "2026-02-15", actual: 182.5, predicted: 182.1, naive: 180.0 }],
+          future: [
+            {
+              step: 1,
+              timestamp: "2026-02-27",
+              forecast: 205.4,
+              lower_95: 202.46,
+              upper_95: 208.34,
+            },
+          ],
+        },
+        warnings: [],
+        disclosure: "Chronological tail split disclosure.",
+      },
+      best_model_name: "ridge_regression",
+      artifact_path: "u-1/experiments/exp-ts-1/best_model.joblib",
+      error_code: null,
+      error_message_safe: null,
+      created_at: "2026-12-05T00:00:00Z",
+      started_at: null,
+      finished_at: "2026-12-05T00:00:02Z",
+    };
+
+    const tsColumns: ColumnSchemaItem[] = [
+      {
+        name: "order_date",
+        safe_name: "order_date",
+        index: 0,
+        inferred_type: "categorical",
+        override_type: null,
+        effective_type: "categorical",
+        null_count: 0,
+      },
+      {
+        name: "sales",
+        safe_name: "sales",
+        index: 1,
+        inferred_type: "numeric",
+        override_type: null,
+        effective_type: "numeric",
+        null_count: 0,
+      },
+    ];
+
+    const createObjectUrlSpy = vi.fn(() => "blob:mock-forecast");
+    const revokeObjectUrlSpy = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: createObjectUrlSpy,
+      revokeObjectURL: revokeObjectUrlSpy,
+    });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            dataset_id: "ds-1",
+            target_column: "sales",
+            inferred_target_type: "numeric",
+            suggested_task: "regression",
+            rationale: "Suggested regression for sales.",
+            row_count: 60,
+            non_null_count: 60,
+            null_count: 0,
+            unique_count: 60,
+            class_distribution: [],
+            numeric_summary: { min: 100, max: 210, mean: 155, median: 155, std: 30 },
+            imbalance_warning: null,
+            leakage_warnings: [],
+            recommended_time_column: "order_date",
+            time_candidates: [
+              {
+                column: "order_date",
+                valid_ratio: 1,
+                unique_timestamps: 60,
+                min_timestamp: "2026-01-01T00:00:00+00:00",
+                max_timestamp: "2026-03-01T00:00:00+00:00",
+                inferred_frequency: "daily",
+                median_step_seconds: 86400,
+                regularity_ratio: 1,
+                has_duplicates: false,
+                duplicate_count: 0,
+                panel_warning: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...forecastExp, status: "queued" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "job-ts-1",
+            dataset_id: "ds-1",
+            owner_id: "u-1",
+            job_type: "train",
+            status: "succeeded",
+            progress: 100,
+            error_code: null,
+            error_message_safe: null,
+            created_at: "2026-12-05T00:00:00Z",
+            started_at: null,
+            finished_at: "2026-12-05T00:00:02Z",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(forecastExp), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [forecastExp], limit: 50, offset: 0, count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    render(
+      <DatasetModelLabPanel
+        datasetId="ds-1"
+        accessToken="token-user-a"
+        columns={tsColumns}
+      />,
+    );
+
+    const tsToggleBtn = screen.getByRole("button", { name: "Time-Series Forecast" });
+    expect(tsToggleBtn).toBeDisabled();
+    expect(screen.getByText(/No datetime column detected yet/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect" }));
+    await waitFor(() => expect(tsToggleBtn).toBeEnabled());
+
+    fireEvent.click(tsToggleBtn);
+    expect(screen.getByLabelText("Time Column")).toHaveValue("order_date");
+    expect(screen.getByLabelText("Stratify split")).toBeDisabled();
+    expect(screen.getByLabelText("Task Type (Confirm)")).toBeDisabled();
+    expect(screen.getByLabelText("Expanding-Window TimeSeriesSplit")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Forecast Horizon (1–60 steps)"), {
+      target: { value: "7" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start Training" }));
+
+    expect(await screen.findByText(/Forecast Timeline & Horizon/)).toBeInTheDocument();
+    expect(screen.getByText(/\+42\.5% RMSE skill/)).toBeInTheDocument();
+    expect(screen.getByText("205.4000")).toBeInTheDocument();
+
+    const createCall = fetchSpy.mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/v1/datasets/ds-1/experiments") && init?.method === "POST",
+    );
+    expect(createCall).toBeDefined();
+    const sentPayload = JSON.parse(String(createCall![1]?.body));
+    expect(sentPayload.split_strategy).toBe("chronological");
+    expect(sentPayload.time_column).toBe("order_date");
+    expect(sentPayload.forecast_horizon).toBe(7);
+    expect(sentPayload.enable_lag_features).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Download Forecast CSV" }));
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
 });

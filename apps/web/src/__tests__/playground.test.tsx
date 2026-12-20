@@ -616,4 +616,108 @@ describe("PlaygroundWorkspace", () => {
     expect(within(driftSection).getByText("Unseen batch categories:")).toBeInTheDocument();
     expect(within(driftSection).getByText("enterprise_vip")).toBeInTheDocument();
   });
+
+  it("displays Chronological Forecast Mode banner for forecast experiments", async () => {
+    const tsExperiment: ExperimentRecord = {
+      ...SUCCEEDED_EXPERIMENTS[0]!,
+      id: "exp-ts-banner",
+      name: "Weekly Sales Forecast",
+      task_type: "regression",
+      target_column: "sales",
+      config_json: {
+        task_type: "regression",
+        target_column: "sales",
+        models: ["ridge_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: false,
+        split_strategy: "chronological",
+        time_column: "order_date",
+        forecast_horizon: 14,
+        enable_lag_features: true,
+        preprocessing: BASE_PREPROCESSING,
+      },
+      metrics_json: {
+        task_type: "regression",
+        target_column: "sales",
+        primary_metric: "rmse",
+        best_model_name: "ridge_regression",
+        best_model_display_name: "Ridge Regression",
+        baseline_model_name: "dummy_regressor",
+        split: {
+          split_strategy: "chronological",
+          rows_before_cleaning: 40,
+          rows_after_cleaning: 40,
+          train_rows: 25,
+          test_rows: 8,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: false,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [],
+        models: [],
+        forecast: {
+          time_column: "order_date",
+          inferred_frequency: "daily",
+          median_step_seconds: 86400,
+          regularity_ratio: 1,
+          has_duplicates: false,
+          duplicate_count: 0,
+          forecast_horizon: 14,
+          enable_lag_features: true,
+          lag_columns: ["ts_lag_1"],
+          calendar_columns: ["ts_year"],
+          exogenous_columns: [],
+          exogenous_strategy: "pure_autoregressive_calendar",
+          split_timestamp: "2026-02-01",
+          forecast_start_timestamp: "2026-02-10",
+          residual_std: 1.2,
+          best_smape: 2.1,
+          skill_vs_naive_pct: 35.0,
+          naive_baseline: { rmse: 3.0, mae: 2.0, smape: 3.5 },
+          train_tail: [],
+          held_out: [],
+          future: [],
+        },
+        warnings: [],
+        disclosure: "Chronological evaluation.",
+      },
+      best_model_name: "ridge_regression",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/experiments?")) {
+        return new Response(JSON.stringify({ items: [tsExperiment], limit: 100, offset: 0, count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/v1/experiments/exp-ts-banner/inference-schema")) {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-ts-banner",
+            experiment_name: "Weekly Sales Forecast",
+            task_type: "regression",
+            target_column: "sales",
+            best_model_name: "ridge_regression",
+            features: [{ name: "ts_lag_1", kind: "numeric", default_value: 215.5, options: null }],
+            classes: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "Unexpected" }), { status: 500 });
+    });
+
+    renderPlayground();
+    expect(await screen.findByText("Chronological Forecast Mode")).toBeInTheDocument();
+    expect(screen.getByText(/2026-02-10/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Model Lab Chart" })).toHaveAttribute(
+      "href",
+      "/datasets/ds-1",
+    );
+  });
 });

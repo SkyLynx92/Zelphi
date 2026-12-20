@@ -575,11 +575,33 @@ export function ExperimentsWorkspace() {
                   })`
                 : "All features";
 
+              const splitStrategyVal =
+                summaryCfg.split_strategy !== undefined
+                  ? summaryCfg.split_strategy
+                  : (localExp?.config_json?.split_strategy ?? "random");
+              const timeColVal =
+                summaryCfg.time_column !== undefined
+                  ? summaryCfg.time_column
+                  : (localExp?.config_json?.time_column ?? null);
+              const horizonVal =
+                summaryCfg.forecast_horizon !== undefined
+                  ? summaryCfg.forecast_horizon
+                  : localExp?.config_json?.forecast_horizon;
+              const isChrono = splitStrategyVal === "chronological";
+
               return {
                 id: item.experiment_id,
                 name: item.name,
                 model: formatModelName(item.best_model_name),
-                cv_folds: typeof cvVal === "number" ? `${cvVal}-Fold CV` : "Holdout only",
+                split_strategy: isChrono ? "Chronological" : "Random",
+                time_column:
+                  isChrono && typeof timeColVal === "string" && timeColVal ? timeColVal : "—",
+                forecast_horizon:
+                  isChrono && typeof horizonVal === "number" ? `${horizonVal} steps` : "—",
+                cv_folds:
+                  typeof cvVal === "number"
+                    ? `${cvVal}-Fold ${isChrono ? "TimeSeriesSplit" : "CV"}`
+                    : "Holdout only",
                 scaling: typeof scalingVal === "string" ? scalingVal : "—",
                 imputation: typeof imputationVal === "string" ? imputationVal : "—",
                 encoding: typeof encodingVal === "string" ? encodingVal : "—",
@@ -593,6 +615,9 @@ export function ExperimentsWorkspace() {
               label: string;
             }> = [
               { key: "model", label: "Best Model" },
+              { key: "split_strategy", label: "Split Strategy" },
+              { key: "time_column", label: "Time Column" },
+              { key: "forecast_horizon", label: "Forecast Horizon" },
               { key: "cv_folds", label: "Validation" },
               { key: "scaling", label: "Scaling" },
               { key: "imputation", label: "Imputation" },
@@ -853,6 +878,11 @@ export function ExperimentsWorkspace() {
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5 font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
                           <span>{exp.name}</span>
+                          {exp.config_json?.split_strategy === "chronological" ? (
+                            <span className="rounded bg-[#E6F4EC] px-1.5 py-0.5 text-[10px] font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                              Forecast
+                            </span>
+                          ) : null}
                           {rowCvFolds ? (
                             <span className="rounded bg-[#E6F4EC] px-1.5 py-0.5 text-[10px] font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
                               {rowCvFolds}-Fold CV

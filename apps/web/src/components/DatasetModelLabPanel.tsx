@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Area,
   CartesianGrid,
+  ComposedChart,
   Legend,
   Line,
   LineChart,
@@ -34,8 +36,10 @@ import {
   type ExperimentCompareResponse,
   type ExperimentRecord,
   type PreprocessingConfigRecord,
+  type SplitStrategy,
   type TargetInspectResponse,
   type TaskType,
+  type TimeCandidateInfo,
 } from "@/lib/api";
 import { getChartTheme } from "@/lib/theme";
 
@@ -71,6 +75,16 @@ const REGRESSION_OPTIONS = [
 function formatMetric(value: unknown): string {
   if (typeof value !== "number" || Number.isNaN(value)) return "—";
   return value.toFixed(4);
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return "";
+  const raw = String(value);
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(neutralized)) {
+    return `"${neutralized.replaceAll('"', '""')}"`;
+  }
+  return neutralized;
 }
 
 export function DatasetModelLabPanel({
@@ -111,6 +125,10 @@ export function DatasetModelLabPanel({
   const [cvFolds, setCvFolds] = useState<"" | "3" | "5">("");
   const [randomSeed, setRandomSeed] = useState(42);
   const [stratify, setStratify] = useState(true);
+  const [splitStrategy, setSplitStrategy] = useState<SplitStrategy>("random");
+  const [timeColumn, setTimeColumn] = useState("");
+  const [forecastHorizon, setForecastHorizon] = useState(14);
+  const [enableLagFeatures, setEnableLagFeatures] = useState(true);
 
   const [prepConfigs, setPrepConfigs] = useState<PreprocessingConfigRecord[]>([]);
   const [experiments, setExperiments] = useState<ExperimentRecord[]>([]);
@@ -148,6 +166,50 @@ export function DatasetModelLabPanel({
       typeof activeThresholdDefault === "number" ? activeThresholdDefault : 0.5,
     );
   }, [activeExperiment?.id, activeThresholdDefault]);
+
+  const availableTimeCandidates = useMemo<TimeCandidateInfo[]>(() => {
+    if (inspection?.time_candidates !== undefined) {
+      return inspection.time_candidates.filter((item) => item.column !== targetColumn);
+    }
+    return columns
+      .filter((col) => col.effective_type === "datetime" && col.name !== targetColumn)
+      .map((col) => ({
+        column: col.name,
+        valid_ratio: 1,
+        unique_timestamps: 0,
+        min_timestamp: "",
+        max_timestamp: "",
+        inferred_frequency: "auto",
+        median_step_seconds: 86400,
+        regularity_ratio: 1,
+        has_duplicates: false,
+        duplicate_count: 0,
+        panel_warning: null,
+      }));
+  }, [columns, inspection?.time_candidates, targetColumn]);
+
+  const selectedTimeCandidate = useMemo(
+    () => availableTimeCandidates.find((c) => c.column === timeColumn) ?? null,
+    [availableTimeCandidates, timeColumn],
+  );
+
+  useEffect(() => {
+    if (availableTimeCandidates.length === 0) {
+      setTimeColumn("");
+      if (splitStrategy === "chronological") {
+        setSplitStrategy("random");
+      }
+      return;
+    }
+    const preferred =
+      inspection?.recommended_time_column &&
+      availableTimeCandidates.some((c) => c.column === inspection.recommended_time_column)
+        ? inspection.recommended_time_column
+        : availableTimeCandidates[0]!.column;
+    setTimeColumn((prev) =>
+      prev && availableTimeCandidates.some((c) => c.column === prev) ? prev : preferred,
+    );
+  }, [availableTimeCandidates, inspection?.recommended_time_column, splitStrategy]);
 
   const thresholdOptimizer = useMemo(() => {
     const curve = activeExperiment?.metrics_json?.threshold_curve;
@@ -228,9 +290,27 @@ export function DatasetModelLabPanel({
   function handleTaskTypeChange(nextTask: TaskType) {
     setTaskType(nextTask);
     if (nextTask === "classification") {
+      setSplitStrategy("random");
       setSelectedModels(["dummy_classifier", "logistic_regression", "random_forest_classifier"]);
     } else {
       setSelectedModels(["dummy_regressor", "ridge_regression", "random_forest_regressor"]);
+    }
+  }
+
+  function handleSplitStrategyChange(nextStrategy: SplitStrategy) {
+    setSplitStrategy(nextStrategy);
+    if (nextStrategy === "chronological") {
+      setStratify(false);
+      if (taskType !== "regression") {
+        setTaskType("regression");
+        setSelectedModels([
+          "dummy_regressor",
+          "ridge_regression",
+          "random_forest_regressor",
+          "extra_trees_regressor",
+          "hist_gradient_boosting_regressor",
+        ]);
+      }
     }
   }
 
@@ -261,21 +341,34 @@ export function DatasetModelLabPanel({
       setErrorMessage("Select a target column before starting training.");
       return;
     }
+    if (splitStrategy === "chronological" && !timeColumn) {
+      setErrorMessage("Select a time column for chronological forecasting.");
+      return;
+    }
     setTraining(true);
     setJobProgress(0);
     setErrorMessage(null);
     setStatusMessage(null);
 
+    const boundedHorizon = Math.min(60, Math.max(1, Math.round(forecastHorizon || 14)));
     try {
       const created = await createExperiment(accessToken, datasetId, {
         name: experimentName.trim() || undefined,
-        task_type: taskType,
+        task_type: splitStrategy === "chronological" ? "regression" : taskType,
         target_column: targetColumn,
         models: selectedModels,
         test_size: testSize,
         random_seed: randomSeed,
-        stratify,
+        stratify: splitStrategy === "chronological" ? false : stratify,
         cv_folds: cvFolds ? (Number(cvFolds) as 3 | 5) : null,
+        ...(splitStrategy === "chronological"
+          ? {
+              split_strategy: "chronological" as const,
+              time_column: timeColumn,
+              forecast_horizon: boundedHorizon,
+              enable_lag_features: enableLagFeatures,
+            }
+          : {}),
         preprocessing_config_id: selectedPrepId === "__inline__" ? null : selectedPrepId,
       });
       setActiveExperiment(created);
@@ -391,6 +484,76 @@ export function DatasetModelLabPanel({
     activeMetrics?.models[0] ??
     null;
 
+  const forecastTimelineData = useMemo(() => {
+    const forecast = activeMetrics?.forecast;
+    if (!forecast) return [];
+    const rows: Array<{
+      timestamp: string;
+      train_actual: number | null;
+      held_out_actual: number | null;
+      held_out_predicted: number | null;
+      future_forecast: number | null;
+      band_range: [number, number] | null;
+    }> = [];
+    for (const pt of forecast.train_tail ?? []) {
+      rows.push({
+        timestamp: pt.timestamp,
+        train_actual: pt.actual,
+        held_out_actual: null,
+        held_out_predicted: null,
+        future_forecast: null,
+        band_range: null,
+      });
+    }
+    for (const pt of forecast.held_out ?? []) {
+      rows.push({
+        timestamp: pt.timestamp,
+        train_actual: null,
+        held_out_actual: pt.actual,
+        held_out_predicted: pt.predicted,
+        future_forecast: null,
+        band_range: null,
+      });
+    }
+    for (const pt of forecast.future ?? []) {
+      const hasBand =
+        typeof pt.lower_95 === "number" &&
+        typeof pt.upper_95 === "number" &&
+        Number.isFinite(pt.lower_95) &&
+        Number.isFinite(pt.upper_95);
+      rows.push({
+        timestamp: pt.timestamp,
+        train_actual: null,
+        held_out_actual: null,
+        held_out_predicted: null,
+        future_forecast: pt.forecast,
+        band_range: hasBand ? [pt.lower_95 as number, pt.upper_95 as number] : null,
+      });
+    }
+    return rows;
+  }, [activeMetrics?.forecast]);
+
+  function handleDownloadForecastCsv() {
+    const forecast = activeMetrics?.forecast;
+    if (!forecast || !forecast.future || forecast.future.length === 0) return;
+    const header = "step,timestamp,forecast,lower_95,upper_95";
+    const lines = forecast.future.map((pt) =>
+      [
+        escapeCsvCell(pt.step),
+        escapeCsvCell(pt.timestamp),
+        escapeCsvCell(pt.forecast),
+        escapeCsvCell(pt.lower_95),
+        escapeCsvCell(pt.upper_95),
+      ].join(","),
+    );
+    const csvContent = [header, ...lines].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
+    const safeTarget =
+      (activeExperiment?.target_column ?? "target").replaceAll(/[^A-Za-z0-9._-]+/g, "_") ||
+      "target";
+    triggerBlobDownload(blob, `${safeTarget}_forecast_${forecast.forecast_horizon}steps.csv`);
+  }
+
   return (
     <section className="space-y-6">
       <div className="rounded-xl border border-[#E4DFD3] bg-[#FCFBF8] p-5 shadow-sm dark:border-[#2A2A2A] dark:bg-[#171717]">
@@ -426,6 +589,60 @@ export function DatasetModelLabPanel({
             {statusMessage}
           </p>
         ) : null}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 px-3.5 py-2.5 dark:border-[#262626] dark:bg-[#121212]/60">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+              Modeling Mode
+            </span>
+            <div
+              role="group"
+              aria-label="Modeling mode"
+              className="inline-flex rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#2E2E2E] dark:bg-[#141414]"
+            >
+              <button
+                type="button"
+                aria-pressed={splitStrategy === "random"}
+                onClick={() => handleSplitStrategyChange("random")}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                  splitStrategy === "random"
+                    ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                    : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Standard Tabular
+              </button>
+              <button
+                type="button"
+                aria-pressed={splitStrategy === "chronological"}
+                disabled={availableTimeCandidates.length === 0}
+                title={
+                  availableTimeCandidates.length === 0
+                    ? "Inspect a target with a parseable datetime column to unlock Time-Series Forecast"
+                    : "Chronological holdout split with lag/calendar features and future horizon"
+                }
+                onClick={() => handleSplitStrategyChange("chronological")}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                  splitStrategy === "chronological"
+                    ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                    : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                }`}
+              >
+                Time-Series Forecast
+              </button>
+            </div>
+          </div>
+          {availableTimeCandidates.length === 0 ? (
+            <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+              No datetime column detected yet — inspect target or upload a dataset with dates to enable Time-Series Forecast.
+            </p>
+          ) : (
+            <p className="text-[11px] font-medium text-[#006239] dark:text-[#3ECF8E]">
+              {availableTimeCandidates.length} time column candidate
+              {availableTimeCandidates.length === 1 ? "" : "s"} available
+            </p>
+          )}
+        </div>
 
         <div className="mt-5 grid gap-4 md:grid-cols-3">
           <div>
@@ -468,9 +685,10 @@ export function DatasetModelLabPanel({
             </label>
             <select
               id="lab-task"
+              disabled={splitStrategy === "chronological"}
               value={taskType}
               onChange={(e) => handleTaskTypeChange(e.target.value as TaskType)}
-              className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+              className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] disabled:opacity-60 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
             >
               <option value="classification">Classification</option>
               <option value="regression">Regression</option>
@@ -541,7 +759,9 @@ export function DatasetModelLabPanel({
                 htmlFor="lab-cv-folds"
                 className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
               >
-                Cross-Validation
+                {splitStrategy === "chronological"
+                  ? "Expanding-Window TimeSeriesSplit"
+                  : "Cross-Validation"}
               </label>
               <select
                 id="lab-cv-folds"
@@ -550,8 +770,12 @@ export function DatasetModelLabPanel({
                 className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
               >
                 <option value="">Off (Holdout only)</option>
-                <option value="3">3-Fold CV</option>
-                <option value="5">5-Fold CV</option>
+                <option value="3">
+                  {splitStrategy === "chronological" ? "3-Fold TimeSeriesSplit" : "3-Fold CV"}
+                </option>
+                <option value="5">
+                  {splitStrategy === "chronological" ? "5-Fold TimeSeriesSplit" : "5-Fold CV"}
+                </option>
               </select>
             </div>
 
@@ -576,8 +800,8 @@ export function DatasetModelLabPanel({
                 <label className="flex items-center gap-1.5 text-xs text-[#1F1E1B] dark:text-[#EDEDED]">
                   <input
                     type="checkbox"
-                    disabled={taskType !== "classification"}
-                    checked={stratify}
+                    disabled={taskType !== "classification" || splitStrategy === "chronological"}
+                    checked={splitStrategy === "chronological" ? false : stratify}
                     onChange={(e) => setStratify(e.target.checked)}
                     className="accent-[#006239] dark:accent-[#3ECF8E]"
                   />
@@ -586,6 +810,91 @@ export function DatasetModelLabPanel({
               </div>
             </div>
           </div>
+
+          {splitStrategy === "chronological" ? (
+            <div className="md:col-span-3 space-y-3 rounded-lg border border-[#3ECF8E]/35 bg-[#E6F4EC]/50 p-4 dark:border-[#3ECF8E]/25 dark:bg-[#006239]/10">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="lab-time-col"
+                    className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+                  >
+                    Time Column
+                  </label>
+                  <select
+                    id="lab-time-col"
+                    value={timeColumn}
+                    onChange={(e) => setTimeColumn(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                  >
+                    {availableTimeCandidates.map((cand) => (
+                      <option key={cand.column} value={cand.column}>
+                        {cand.column} ({cand.inferred_frequency})
+                      </option>
+                    ))}
+                  </select>
+                  {selectedTimeCandidate ? (
+                    <p className="mt-1 text-[11px] text-[#5E5A50] dark:text-[#A1A1A1]">
+                      Cadence:{" "}
+                      <span className="font-medium capitalize text-[#006239] dark:text-[#3ECF8E]">
+                        {selectedTimeCandidate.inferred_frequency}
+                      </span>
+                      {selectedTimeCandidate.unique_timestamps > 0
+                        ? ` · ${selectedTimeCandidate.unique_timestamps.toLocaleString()} unique timestamps`
+                        : ""}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="lab-forecast-horizon"
+                    className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+                  >
+                    Forecast Horizon (1–60 steps)
+                  </label>
+                  <input
+                    id="lab-forecast-horizon"
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={forecastHorizon}
+                    onChange={(e) =>
+                      setForecastHorizon(
+                        Math.min(60, Math.max(1, Number(e.target.value) || 1)),
+                      )
+                    }
+                    className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                  />
+                </div>
+
+                <div className="flex items-center pt-4">
+                  <label
+                    htmlFor="lab-enable-lags"
+                    className="flex items-center gap-2 text-xs font-medium text-[#1F1E1B] dark:text-[#EDEDED]"
+                  >
+                    <input
+                      id="lab-enable-lags"
+                      type="checkbox"
+                      checked={enableLagFeatures}
+                      onChange={(e) => setEnableLagFeatures(e.target.checked)}
+                      className="accent-[#006239] dark:accent-[#3ECF8E]"
+                    />
+                    Autoregressive Lags &amp; Calendar Features
+                  </label>
+                </div>
+              </div>
+
+              {selectedTimeCandidate?.has_duplicates && selectedTimeCandidate.panel_warning ? (
+                <p
+                  role="alert"
+                  className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200"
+                >
+                  {selectedTimeCandidate.panel_warning}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {inspection ? (
@@ -666,6 +975,11 @@ export function DatasetModelLabPanel({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {activeMetrics.forecast ? (
+                <span className="rounded bg-[#E6F4EC] px-2.5 py-1 text-xs font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                  Chronological Forecast
+                </span>
+              ) : null}
               {activeMetrics.cv_folds ? (
                 <span className="rounded bg-[#E6F4EC] px-2.5 py-1 text-xs font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
                   {activeMetrics.cv_folds}-Fold CV
@@ -745,6 +1059,9 @@ export function DatasetModelLabPanel({
                     <th className="px-3 py-2">MAE</th>
                     <th className="px-3 py-2">MSE</th>
                     <th className="px-3 py-2">R²</th>
+                    {activeMetrics.forecast ? (
+                      <th className="whitespace-nowrap px-3 py-2">sMAPE (%)</th>
+                    ) : null}
                     {activeMetrics.cv_folds ? (
                       <th className="whitespace-nowrap px-3 py-2">CV RMSE (Mean ± Std)</th>
                     ) : null}
@@ -767,6 +1084,13 @@ export function DatasetModelLabPanel({
                       <td className="px-3 py-2">{formatMetric(row.metrics.mae)}</td>
                       <td className="px-3 py-2">{formatMetric(row.metrics.mse)}</td>
                       <td className="px-3 py-2">{formatMetric(row.metrics.r2)}</td>
+                      {activeMetrics.forecast ? (
+                        <td className="whitespace-nowrap px-3 py-2">
+                          {typeof row.metrics.smape === "number"
+                            ? `${row.metrics.smape.toFixed(2)}%`
+                            : "—"}
+                        </td>
+                      ) : null}
                       {activeMetrics.cv_folds ? (
                         <td className="whitespace-nowrap px-3 py-2">
                           {typeof row.cv_mean === "number" && typeof row.cv_std === "number"
@@ -780,6 +1104,243 @@ export function DatasetModelLabPanel({
               </table>
             )}
           </div>
+
+          {activeMetrics.forecast ? (() => {
+            const forecast = activeMetrics.forecast;
+            const isDarkTheme = resolvedTheme === "dark";
+            const skill = forecast.skill_vs_naive_pct;
+            const beatsNaive = typeof skill === "number" && skill > 0;
+            const forecastTooltipStyle = {
+              backgroundColor: isDarkTheme ? "#171717" : "#FCFBF8",
+              borderColor: isDarkTheme ? "#2E2E2E" : "#E4DFD3",
+              borderRadius: "0.5rem",
+              fontSize: "12px",
+            };
+            const forecastTooltipText = {
+              color: isDarkTheme ? "#F5F5F4" : "#1F1E1B",
+            };
+
+            return (
+              <div className="space-y-4 rounded-xl border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Forecast Timeline &amp; Horizon ({forecast.forecast_horizon} steps ·{" "}
+                      {forecast.inferred_frequency})
+                    </h4>
+                    <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                      Ordered by <span className="font-mono">{forecast.time_column}</span> with
+                      unshuffled tail evaluation and 95% residual intervals.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        beatsNaive
+                          ? "border-[#3ECF8E]/35 bg-[#E6F4EC] text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]"
+                          : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200"
+                      }`}
+                    >
+                      vs. Naive Baseline:{" "}
+                      {typeof skill === "number"
+                        ? `${skill > 0 ? "+" : ""}${skill.toFixed(1)}% RMSE skill`
+                        : "—"}
+                    </span>
+                    {forecast.exogenous_strategy === "carry_forward_last_observed" ? (
+                      <span className="rounded-full border border-[#E4DFD3] bg-[#FCFBF8] px-2.5 py-0.5 text-[11px] text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#171717] dark:text-[#A1A1A1]">
+                        Exogenous: Last-Observed Carry-Forward
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                      Held-Out RMSE
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      {formatMetric(bestModelEntry?.metrics.rmse)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                      Held-Out MAE
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      {formatMetric(bestModelEntry?.metrics.mae)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                      Held-Out sMAPE
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      {typeof forecast.best_smape === "number"
+                        ? `${forecast.best_smape.toFixed(2)}%`
+                        : "—"}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                      Naive RMSE
+                    </p>
+                    <p className="mt-0.5 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      {formatMetric(forecast.naive_baseline?.rmse)}
+                    </p>
+                  </div>
+                </div>
+
+                {forecastTimelineData.length > 0 ? (
+                  <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] p-3 dark:border-[#262626] dark:bg-[#171717]">
+                    <div className="h-64 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={forecastTimelineData}>
+                          <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                          <XAxis
+                            dataKey="timestamp"
+                            stroke={chartTheme.axis}
+                            tick={{ fill: chartTheme.tick, fontSize: 10 }}
+                            minTickGap={24}
+                          />
+                          <YAxis
+                            stroke={chartTheme.axis}
+                            tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                          />
+                          <Tooltip
+                            contentStyle={forecastTooltipStyle}
+                            labelStyle={forecastTooltipText}
+                            itemStyle={forecastTooltipText}
+                            formatter={(val: unknown, name: string) => {
+                              if (Array.isArray(val) && val.length === 2) {
+                                return [
+                                  `${formatMetric(val[0])} – ${formatMetric(val[1])}`,
+                                  name,
+                                ];
+                              }
+                              return [formatMetric(val), name];
+                            }}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "12px" }} />
+                          <ReferenceLine
+                            x={forecast.split_timestamp}
+                            stroke={chartTheme.tick}
+                            strokeDasharray="4 4"
+                            label={{
+                              value: "Split",
+                              position: "top",
+                              fill: chartTheme.tick,
+                              fontSize: 10,
+                            }}
+                          />
+                          <ReferenceLine
+                            x={forecast.forecast_start_timestamp}
+                            stroke={isDarkTheme ? "#3ECF8E" : "#006239"}
+                            strokeDasharray="4 4"
+                            label={{
+                              value: "Forecast",
+                              position: "top",
+                              fill: isDarkTheme ? "#3ECF8E" : "#006239",
+                              fontSize: 10,
+                            }}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="band_range"
+                            name="95% Interval"
+                            stroke="none"
+                            fill={isDarkTheme ? "#3ECF8E" : "#006239"}
+                            fillOpacity={isDarkTheme ? 0.18 : 0.14}
+                            connectNulls={false}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="train_actual"
+                            name="Train Actuals"
+                            stroke={isDarkTheme ? "#737373" : "#8A8478"}
+                            strokeWidth={1.5}
+                            dot={false}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="held_out_actual"
+                            name="Held-Out Actuals"
+                            stroke={isDarkTheme ? "#60A5FA" : "#2563EB"}
+                            strokeWidth={2}
+                            dot={false}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="held_out_predicted"
+                            name="Held-Out Predicted"
+                            stroke={isDarkTheme ? "#FBBF24" : "#D97706"}
+                            strokeWidth={2}
+                            strokeDasharray="4 3"
+                            dot={false}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="future_forecast"
+                            name="Future Forecast"
+                            stroke={isDarkTheme ? "#3ECF8E" : "#006239"}
+                            strokeWidth={2.25}
+                            dot={false}
+                          />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                ) : null}
+
+                {forecast.future && forecast.future.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                        Future Horizon Projections ({forecast.future.length} steps)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleDownloadForecastCsv}
+                        className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004F2E] dark:bg-[#006239] dark:hover:bg-[#007746]"
+                      >
+                        Download Forecast CSV
+                      </button>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                      <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                        <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                          <tr>
+                            <th className="px-3 py-1.5">Step</th>
+                            <th className="px-3 py-1.5">Timestamp</th>
+                            <th className="px-3 py-1.5">Forecast</th>
+                            <th className="px-3 py-1.5">Lower 95%</th>
+                            <th className="px-3 py-1.5">Upper 95%</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4DFD3] bg-[#FCFBF8] text-[#1F1E1B] dark:divide-[#2A2A2A] dark:bg-[#171717] dark:text-[#EDEDED]">
+                          {forecast.future.map((pt) => (
+                            <tr key={pt.step}>
+                              <td className="px-3 py-1.5 font-mono">+{pt.step}</td>
+                              <td className="px-3 py-1.5 font-mono">{pt.timestamp}</td>
+                              <td className="px-3 py-1.5 font-mono font-semibold text-[#006239] dark:text-[#3ECF8E]">
+                                {formatMetric(pt.forecast)}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono">
+                                {formatMetric(pt.lower_95)}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono">
+                                {formatMetric(pt.upper_95)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })() : null}
 
           {activeMetrics.feature_importances && activeMetrics.feature_importances.length > 0 ? (
             <div className="space-y-3 rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-4 dark:border-[#2A2A2A] dark:bg-[#1F1F1F]">

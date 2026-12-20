@@ -674,3 +674,110 @@ def test_create_experiment_kfold_cv_persisted_and_invalid_rejected() -> None:
     for model_row in body["metrics_json"]["models"]:
         assert isinstance(model_row["cv_mean"], float)
         assert isinstance(model_row["cv_std"], float)
+
+
+def test_chronological_forecast_inspect_train_and_compare() -> None:
+    """Verify /target-inspect time_candidates, chronological training, and /experiments/compare."""
+    client, headers_a, _, _ = _build_client()
+    proj_resp = client.post("/api/v1/projects", headers=headers_a, json={"name": "Forecast Proj"})
+    assert proj_resp.status_code == 201
+    proj_id = proj_resp.json()["id"]
+
+    rows = ["order_date,promo,sales"]
+    for i in range(40):
+        day = (datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=i)).strftime("%Y-%m-%d")
+        rows.append(f"{day},{i % 2},{round(100.0 + i * 2.5 + (i % 3) * 1.5, 2)}")
+    ts_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("ts_sales.csv", ts_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    ds_id = ds_resp.json()["id"]
+
+    inspect_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/target-inspect",
+        headers=headers_a,
+        json={"target_column": "sales"},
+    )
+    assert inspect_resp.status_code == 200
+    inspect_body = inspect_resp.json()
+    assert inspect_body["recommended_time_column"] == "order_date"
+    assert len(inspect_body["time_candidates"]) == 1
+    assert inspect_body["time_candidates"][0]["inferred_frequency"] == "daily"
+
+    # Reject chronological mode on classification task_type cleanly
+    bad_task = client.post(
+        f"/api/v1/datasets/{ds_id}/experiments",
+        headers=headers_a,
+        json={
+            "task_type": "classification",
+            "target_column": "promo",
+            "models": ["logistic_regression"],
+            "split_strategy": "chronological",
+            "time_column": "order_date",
+        },
+    )
+    assert bad_task.status_code == 422
+
+    ts_exp_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Daily Sales Forecast",
+            "task_type": "regression",
+            "target_column": "sales",
+            "models": ["dummy_regressor", "ridge_regression"],
+            "split_strategy": "chronological",
+            "time_column": "order_date",
+            "forecast_horizon": 7,
+            "enable_lag_features": True,
+            "cv_folds": 3,
+        },
+    )
+    assert ts_exp_resp.status_code == 202
+    ts_exp_id = ts_exp_resp.json()["id"]
+
+    # Second chronological run (horizon=14, lag disabled) for compare config_summary verification
+    ts_exp_2_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Calendar Only Forecast",
+            "task_type": "regression",
+            "target_column": "sales",
+            "models": ["ridge_regression"],
+            "split_strategy": "chronological",
+            "time_column": "order_date",
+            "forecast_horizon": 14,
+            "enable_lag_features": False,
+        },
+    )
+    assert ts_exp_2_resp.status_code == 202
+    ts_exp_2_id = ts_exp_2_resp.json()["id"]
+
+    fetched = client.get(f"/api/v1/experiments/{ts_exp_id}", headers=headers_a)
+    assert fetched.status_code == 200
+    body = fetched.json()
+    assert body["status"] == "succeeded"
+    assert body["config_json"]["split_strategy"] == "chronological"
+    assert body["config_json"]["stratify"] is False
+    forecast_meta = body["metrics_json"]["forecast"]
+    assert forecast_meta["time_column"] == "order_date"
+    assert forecast_meta["inferred_frequency"] == "daily"
+    assert len(forecast_meta["future"]) == 7
+    assert "next_step_defaults" in forecast_meta
+
+    cmp_resp = client.post(
+        "/api/v1/experiments/compare",
+        headers=headers_a,
+        json={"experiment_ids": [ts_exp_id, ts_exp_2_id]},
+    )
+    assert cmp_resp.status_code == 200
+    cmp_items = {item["experiment_id"]: item for item in cmp_resp.json()["items"]}
+    assert cmp_items[ts_exp_id]["config_summary"]["split_strategy"] == "chronological"
+    assert cmp_items[ts_exp_id]["config_summary"]["time_column"] == "order_date"
+    assert cmp_items[ts_exp_id]["config_summary"]["forecast_horizon"] == 7
+    assert cmp_items[ts_exp_2_id]["config_summary"]["forecast_horizon"] == 14

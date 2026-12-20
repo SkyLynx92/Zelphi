@@ -515,4 +515,164 @@ describe("ExperimentsWorkspace", () => {
     expect(screen.getByText("5-Fold CV")).toBeInTheDocument();
     expect(screen.queryByText("3-Fold CV")).not.toBeInTheDocument();
   });
+
+  it("displays Forecast badge and chronological config diff rows in Experiments Hub", async () => {
+    const forecastExp1: ExperimentRecord = {
+      ...SAMPLE_EXPERIMENTS[0]!,
+      id: "exp-ts-hub-1",
+      name: "Sales 7d Forecast",
+      task_type: "regression",
+      target_column: "sales",
+      config_json: {
+        task_type: "regression",
+        target_column: "sales",
+        models: ["ridge_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: false,
+        cv_folds: 3,
+        split_strategy: "chronological",
+        time_column: "order_date",
+        forecast_horizon: 7,
+        enable_lag_features: true,
+        preprocessing: BASE_PREPROCESSING,
+      },
+      metrics_json: {
+        task_type: "regression",
+        target_column: "sales",
+        primary_metric: "rmse",
+        cv_folds: 3,
+        best_model_name: "ridge_regression",
+        best_model_display_name: "Ridge Regression",
+        baseline_model_name: "dummy_regressor",
+        split: {
+          split_strategy: "chronological",
+          rows_before_cleaning: 50,
+          rows_after_cleaning: 50,
+          train_rows: 40,
+          test_rows: 10,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: false,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [],
+        models: [
+          {
+            model_name: "ridge_regression",
+            display_name: "Ridge Regression",
+            is_baseline: false,
+            metrics: { rmse: 1.5 },
+          },
+        ],
+        warnings: [],
+        disclosure: "Chronological tail split.",
+      },
+      best_model_name: "ridge_regression",
+    };
+    const regExp2: ExperimentRecord = {
+      ...SAMPLE_EXPERIMENTS[2]!,
+      id: "exp-reg-hub-2",
+      name: "Sales Tabular Ridge",
+      status: "succeeded",
+      best_model_name: "ridge_regression",
+      metrics_json: {
+        ...forecastExp1.metrics_json!,
+        cv_folds: null,
+        models: [
+          {
+            model_name: "ridge_regression",
+            display_name: "Ridge Regression",
+            is_baseline: false,
+            metrics: { rmse: 2.5 },
+          },
+        ],
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/projects")) {
+        return new Response(
+          JSON.stringify({ items: SAMPLE_PROJECTS, limit: 50, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/compare") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            task_type: "regression",
+            primary_metric: "rmse",
+            items: [
+              {
+                experiment_id: "exp-ts-hub-1",
+                name: "Sales 7d Forecast",
+                dataset_id: "ds-1",
+                target_column: "sales",
+                task_type: "regression",
+                status: "succeeded",
+                best_model_name: "ridge_regression",
+                best_metrics: { rmse: 1.5 },
+                baseline_model_name: "dummy_regressor",
+                baseline_metrics: { rmse: 3.0 },
+                config_summary: {
+                  model_name: "ridge_regression",
+                  split_strategy: "chronological",
+                  time_column: "order_date",
+                  forecast_horizon: 7,
+                  cv_folds: 3,
+                },
+                created_at: "2026-12-09T12:00:00Z",
+              },
+              {
+                experiment_id: "exp-reg-hub-2",
+                name: "Sales Tabular Ridge",
+                dataset_id: "ds-2",
+                target_column: "sales",
+                task_type: "regression",
+                status: "succeeded",
+                best_model_name: "ridge_regression",
+                best_metrics: { rmse: 2.5 },
+                baseline_model_name: "dummy_regressor",
+                baseline_metrics: { rmse: 3.0 },
+                config_summary: {
+                  model_name: "ridge_regression",
+                  split_strategy: "random",
+                  time_column: null,
+                  forecast_horizon: null,
+                  cv_folds: null,
+                },
+                created_at: "2026-12-08T12:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/v1/experiments")) {
+        return new Response(
+          JSON.stringify({ items: [forecastExp1, regExp2], limit: 100, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ detail: "Unexpected" }), { status: 500 });
+    });
+
+    renderWorkspace();
+    await screen.findByText("Sales 7d Forecast");
+    expect(screen.getByText("Forecast")).toBeInTheDocument();
+    expect(screen.getByText("3-Fold CV")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Compare Sales 7d Forecast"));
+    fireEvent.click(screen.getByLabelText("Compare Sales Tabular Ridge"));
+    fireEvent.click(screen.getByRole("button", { name: "Compare Selected (2)" }));
+
+    const compareRegion = await screen.findByRole("region", { name: "Experiment comparison" });
+    expect(within(compareRegion).getByText("Split Strategy")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("Time Column")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("Forecast Horizon")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("order_date")).toBeInTheDocument();
+    expect(within(compareRegion).getByText("7 steps")).toBeInTheDocument();
+  });
 });

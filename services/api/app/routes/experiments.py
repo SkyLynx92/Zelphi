@@ -13,6 +13,7 @@ from sklearn.pipeline import Pipeline
 
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
 from ml.drift import DriftValidationError, compute_batch_drift
+from ml.forecasting import augment_forecast_dataframe
 from ml.preprocessing.config import PreprocessingConfig
 from ml.training.config import TaskType, TrainingConfig
 from ml.training.inference import (
@@ -145,6 +146,10 @@ def start_experiment_training(
             random_seed=payload.random_seed,
             stratify=payload.stratify,
             cv_folds=payload.cv_folds,
+            split_strategy=payload.split_strategy,
+            time_column=payload.time_column,
+            forecast_horizon=payload.forecast_horizon,
+            enable_lag_features=payload.enable_lag_features,
             preprocessing=prep_config,
         )
     except ValueError as exc:
@@ -156,7 +161,12 @@ def start_experiment_training(
     settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
     job = job_repo.create_job(user, dataset_id=dataset.id, job_type="train")
     experiment_id = uuid4()
-    exp_name = payload.name or f"{payload.task_type.title()} ({payload.target_column})"
+    default_label = (
+        f"Forecast ({payload.target_column})"
+        if payload.split_strategy == "chronological"
+        else f"{payload.task_type.title()} ({payload.target_column})"
+    )
+    exp_name = payload.name or default_label
 
     experiment = experiment_repo.create_experiment(
         user,
@@ -328,6 +338,13 @@ def compare_experiments(
             "models": list(exp.config_json.models),
             "cv_folds": exp.config_json.cv_folds,
             "test_size": exp.config_json.test_size,
+            "split_strategy": exp.config_json.split_strategy,
+            "time_column": exp.config_json.time_column,
+            "forecast_horizon": (
+                exp.config_json.forecast_horizon
+                if exp.config_json.split_strategy == "chronological"
+                else None
+            ),
             "numeric_scaling": prep_cfg.numeric_scaling,
             "numeric_imputation": prep_cfg.numeric_imputation,
             "categorical_encoding": prep_cfg.categorical_encoding,
@@ -488,7 +505,18 @@ def get_experiment_inference_schema(
             detail=exc.message,
         ) from exc
 
-    features = [InferenceFeatureSchema.model_validate(item) for item in schema["features"]]
+    raw_features = list(schema["features"])
+    if isinstance(experiment.metrics_json, dict):
+        forecast_meta = experiment.metrics_json.get("forecast")
+        if isinstance(forecast_meta, dict):
+            next_defaults = forecast_meta.get("next_step_defaults")
+            if isinstance(next_defaults, dict):
+                for feat_item in raw_features:
+                    feat_name = feat_item.get("name")
+                    if feat_name in next_defaults and next_defaults[feat_name] is not None:
+                        feat_item["default_value"] = next_defaults[feat_name]
+
+    features = [InferenceFeatureSchema.model_validate(item) for item in raw_features]
     raw_importances = schema.get("feature_importances") or []
     importance_method = schema.get("feature_importance_method")
     if not raw_importances and isinstance(experiment.metrics_json, dict):
@@ -591,6 +619,13 @@ async def predict_batch_with_experiment(
         raw_bytes = b""
 
     try:
+        if experiment.config_json.split_strategy == "chronological":
+            num_feats, cat_feats = extract_feature_groups(pipeline)
+            df = augment_forecast_dataframe(
+                df,
+                experiment.config_json.model_dump(mode="json"),
+                [*num_feats, *cat_feats],
+            )
         validated_df = validate_batch_dataframe(pipeline, df, max_rows=_MAX_BATCH_ROWS)
     except InferenceValidationError as exc:
         raise HTTPException(
@@ -677,6 +712,12 @@ async def analyze_experiment_batch_drift(
 
         try:
             numeric_features, categorical_features = extract_feature_groups(pipeline)
+            if experiment.config_json.split_strategy == "chronological":
+                df = augment_forecast_dataframe(
+                    df,
+                    experiment.config_json.model_dump(mode="json"),
+                    [*numeric_features, *categorical_features],
+                )
             validated_df = validate_batch_dataframe(pipeline, df, max_rows=_MAX_BATCH_ROWS)
             df = None
             batch_preds = predict_batch_values(pipeline, experiment.task_type, validated_df)
@@ -702,6 +743,10 @@ async def analyze_experiment_batch_drift(
         max_baseline_bytes = settings.max_upload_mb * 1024 * 1024
         baseline_bytes = storage.download_bytes(user, dataset.storage_path)
         keep_cols = {*numeric_features, *categorical_features, experiment.target_column.strip()}
+        if experiment.config_json.split_strategy == "chronological":
+            ts_col = (experiment.config_json.time_column or "").strip()
+            if ts_col:
+                keep_cols.add(ts_col)
         try:
             baseline_df = load_dataset_dataframe(
                 baseline_bytes,
@@ -716,6 +761,13 @@ async def analyze_experiment_batch_drift(
             ) from exc
         finally:
             baseline_bytes = None
+
+        if experiment.config_json.split_strategy == "chronological":
+            baseline_df = augment_forecast_dataframe(
+                baseline_df,
+                experiment.config_json.model_dump(mode="json"),
+                [*numeric_features, *categorical_features],
+            )
 
         try:
             drift_result = compute_batch_drift(
