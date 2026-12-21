@@ -939,3 +939,91 @@ class DriftReportResponse(BaseModel):
     prediction_drift: PredictionDriftSummary | None = None
     features: list[FeatureDriftItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+FairnessEvaluationScope = Literal["auto", "held_out", "full_dataset"]
+FairnessEvaluatedOn = Literal["held_out", "full_dataset"]
+
+
+class FairnessAuditRequest(BaseModel):
+    """Configuration payload to run subgroup slicing & fairness audit on an experiment."""
+
+    slice_column: str = Field(min_length=1, max_length=255)
+    positive_label: str | None = None
+    reference_group: str | None = None
+    num_bins: int = Field(default=4, ge=2, le=6)
+    evaluation_scope: FairnessEvaluationScope = "auto"
+
+    @field_validator("slice_column")
+    @classmethod
+    def normalize_slice_column(cls, value: str) -> str:
+        """Trim slice column name and reject blank strings."""
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("slice_column cannot be empty.")
+        return trimmed
+
+    @field_validator("positive_label", "reference_group", mode="before")
+    @classmethod
+    def normalize_optional_labels(cls, value: Any) -> str | None:
+        """Trim optional labels and collapse blank strings to None."""
+        if value is None:
+            return None
+        trimmed = str(value).strip()
+        return trimmed or None
+
+
+class FairnessSubgroupMetric(BaseModel):
+    """Per-subgroup performance and disparity metrics for classification or regression."""
+
+    group: str
+    count: int
+    low_sample: bool
+    positive_rate: float | None = None
+    actual_positive_rate: float | None = None
+    accuracy: float | None = None
+    precision: float | None = None
+    recall: float | None = None
+    fpr: float | None = None
+    f1: float | None = None
+    mean_actual: float | None = None
+    mean_predicted: float | None = None
+    rmse: float | None = None
+    mae: float | None = None
+    mean_residual: float | None = None
+
+
+class FairnessSummary(BaseModel):
+    """Headline subgroup fairness disparities across primary (n >= 10) subgroups."""
+
+    headline_group_count: int
+    low_sample_excluded_count: int = 0
+    demographic_parity_diff: float | None = None
+    disparate_impact_ratio: float | None = None
+    passes_four_fifths_rule: bool | None = None
+    equal_opportunity_gap: float | None = None
+    equalized_odds_gap: float | None = None
+    worst_group_rmse: float | None = None
+    best_group_rmse: float | None = None
+    worst_group_rmse_ratio: float | None = None
+    max_abs_mean_residual: float | None = None
+
+
+class FairnessAuditResponse(BaseModel):
+    """Structured subgroup slicing, fairness, and bias audit result."""
+
+    experiment_id: UUID
+    dataset_id: UUID
+    task_type: TaskType
+    target_column: str
+    slice_column: str
+    slice_kind: Literal["numeric_binned", "categorical"]
+    evaluated_on: FairnessEvaluatedOn
+    evaluated_rows: int
+    reference_group: str
+    positive_label: str | None = None
+    available_classes: list[str] = Field(default_factory=list)
+    scope_disclosure: str
+    summary: FairnessSummary
+    subgroups: list[FairnessSubgroupMetric]
+    warnings: list[str] = Field(default_factory=list)

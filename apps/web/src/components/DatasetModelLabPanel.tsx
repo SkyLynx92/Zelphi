@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
+  Bar,
+  BarChart,
   CartesianGrid,
   ComposedChart,
   Legend,
@@ -32,9 +34,11 @@ import {
   inspectDatasetTarget,
   listDatasetExperiments,
   listPreprocessingConfigs,
+  runExperimentFairnessAudit,
   type ColumnSchemaItem,
   type ExperimentCompareResponse,
   type ExperimentRecord,
+  type FairnessAuditResponse,
   type PreprocessingConfigRecord,
   type SplitStrategy,
   type TargetInspectResponse,
@@ -153,6 +157,14 @@ export function DatasetModelLabPanel({
   const [deletingExperiment, setDeletingExperiment] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const [fairnessSliceColumn, setFairnessSliceColumn] = useState("");
+  const [fairnessPositiveLabel, setFairnessPositiveLabel] = useState("");
+  const [fairnessReferenceGroup, setFairnessReferenceGroup] = useState("");
+  const [fairnessNumBins, setFairnessNumBins] = useState(4);
+  const [fairnessResult, setFairnessResult] = useState<FairnessAuditResponse | null>(null);
+  const [runningFairness, setRunningFairness] = useState(false);
+  const [fairnessError, setFairnessError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!targetColumn && columns.length > 0) {
       setTargetColumn(columns[columns.length - 1]?.name ?? "");
@@ -166,6 +178,15 @@ export function DatasetModelLabPanel({
       typeof activeThresholdDefault === "number" ? activeThresholdDefault : 0.5,
     );
   }, [activeExperiment?.id, activeThresholdDefault]);
+
+  useEffect(() => {
+    setFairnessResult(null);
+    setFairnessError(null);
+    setFairnessPositiveLabel("");
+    setFairnessReferenceGroup("");
+    const nonTargetCols = columns.filter((col) => col.name !== activeExperiment?.target_column);
+    setFairnessSliceColumn(nonTargetCols[0]?.name ?? "");
+  }, [activeExperiment?.id, activeExperiment?.target_column, columns]);
 
   const availableTimeCandidates = useMemo<TimeCandidateInfo[]>(() => {
     if (inspection?.time_candidates !== undefined) {
@@ -483,6 +504,50 @@ export function DatasetModelLabPanel({
     activeMetrics?.models.find((m) => m.model_name === activeMetrics.best_model_name) ??
     activeMetrics?.models[0] ??
     null;
+
+  const fairnessSliceOptions = useMemo(
+    () => columns.filter((col) => col.name !== activeExperiment?.target_column),
+    [columns, activeExperiment?.target_column],
+  );
+  const selectedFairnessColumnMeta = useMemo(
+    () => fairnessSliceOptions.find((col) => col.name === fairnessSliceColumn) ?? null,
+    [fairnessSliceOptions, fairnessSliceColumn],
+  );
+  const fairnessClassOptions = useMemo(() => {
+    if (fairnessResult?.available_classes && fairnessResult.available_classes.length > 0) {
+      return fairnessResult.available_classes;
+    }
+    const labelsFromCm = bestModelEntry?.metrics.confusion_matrix?.labels ?? [];
+    if (labelsFromCm.length > 0) return labelsFromCm;
+    return (activeMetrics?.class_distribution ?? []).map((item) => item.label);
+  }, [
+    fairnessResult?.available_classes,
+    bestModelEntry?.metrics.confusion_matrix?.labels,
+    activeMetrics?.class_distribution,
+  ]);
+
+  async function handleRunFairnessAudit() {
+    if (!activeExperiment || !fairnessSliceColumn) return;
+    setRunningFairness(true);
+    setFairnessError(null);
+    try {
+      const response = await runExperimentFairnessAudit(accessToken, activeExperiment.id, {
+        slice_column: fairnessSliceColumn,
+        positive_label:
+          activeExperiment.task_type === "classification" ? fairnessPositiveLabel || null : null,
+        reference_group: fairnessReferenceGroup || null,
+        num_bins: fairnessNumBins,
+        evaluation_scope: "auto",
+      });
+      setFairnessResult(response);
+    } catch (error) {
+      setFairnessError(
+        error instanceof Error ? error.message : "Failed to run subgroup fairness audit.",
+      );
+    } finally {
+      setRunningFairness(false);
+    }
+  }
 
   const forecastTimelineData = useMemo(() => {
     const forecast = activeMetrics?.forecast;
@@ -1893,6 +1958,450 @@ export function DatasetModelLabPanel({
                         </table>
                       </div>
                     )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
+
+          {(() => {
+            const isDarkTheme = resolvedTheme === "dark";
+            const fairnessTooltipStyle = {
+              backgroundColor: isDarkTheme ? "#171717" : "#FCFBF8",
+              borderColor: isDarkTheme ? "#2E2E2E" : "#E4DFD3",
+              borderRadius: "0.5rem",
+              fontSize: "12px",
+            };
+            const fairnessTooltipText = {
+              color: isDarkTheme ? "#F5F5F4" : "#1F1E1B",
+            };
+            const diRatio = fairnessResult?.summary.disparate_impact_ratio ?? null;
+            const diBadge =
+              diRatio === null
+                ? {
+                    label: "N/A",
+                    className:
+                      "border-[#E4DFD3] bg-[#F0ECE3] text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#222222] dark:text-[#A1A1A1]",
+                  }
+                : diRatio >= 0.8
+                  ? {
+                      label: "Pass (4/5 Rule)",
+                      className:
+                        "border-[#3ECF8E]/35 bg-[#E6F4EC] text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]",
+                    }
+                  : diRatio >= 0.65
+                    ? {
+                        label: "Caution",
+                        className:
+                          "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200",
+                      }
+                    : {
+                        label: "Disparity",
+                        className:
+                          "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200",
+                      };
+
+            return (
+              <div
+                role="region"
+                aria-label="Fairness and subgroup slicing audit"
+                className="space-y-4 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Subgroup Slicing, Fairness &amp; Bias Audit
+                    </p>
+                    <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                      Inspect subgroup performance and disparate impact across any non-target
+                      dataset column—including sensitive attributes dropped from training.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-3.5 dark:border-[#262626] dark:bg-[#121212]/60 md:grid-cols-2 lg:grid-cols-5">
+                  <label className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                    Slice Column
+                    <select
+                      aria-label="Fairness slice column"
+                      value={fairnessSliceColumn}
+                      onChange={(e) => {
+                        setFairnessSliceColumn(e.target.value);
+                        setFairnessReferenceGroup("");
+                      }}
+                      className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                    >
+                      {fairnessSliceOptions.length === 0 ? (
+                        <option value="">No slice columns</option>
+                      ) : null}
+                      {fairnessSliceOptions.map((col) => (
+                        <option key={col.name} value={col.name}>
+                          {col.name} ({col.effective_type})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {activeExperiment.task_type === "classification" ? (
+                    <label className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                      Positive Class
+                      <select
+                        aria-label="Fairness positive class"
+                        value={fairnessPositiveLabel}
+                        onChange={(e) => setFairnessPositiveLabel(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                      >
+                        <option value="">Auto</option>
+                        {fairnessClassOptions.map((lbl) => (
+                          <option key={lbl} value={lbl}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+
+                  <label className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                    Reference Group
+                    <select
+                      aria-label="Fairness reference group"
+                      value={fairnessReferenceGroup}
+                      onChange={(e) => setFairnessReferenceGroup(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                    >
+                      <option value="">Auto (Largest Subgroup)</option>
+                      {(fairnessResult?.slice_column === fairnessSliceColumn
+                        ? fairnessResult.subgroups
+                        : []
+                      ).map((sg) => (
+                        <option key={sg.group} value={sg.group}>
+                          {sg.group} (n={sg.count})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {selectedFairnessColumnMeta?.effective_type === "numeric" ? (
+                    <label className="block text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                      Quantile Bins
+                      <select
+                        aria-label="Fairness quantile bins"
+                        value={fairnessNumBins}
+                        onChange={(e) => setFairnessNumBins(Number(e.target.value))}
+                        className="mt-1 w-full rounded-lg border border-[#D6D0C2] bg-[#FCFBF8] px-3 py-1.5 text-sm text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                      >
+                        {[2, 3, 4, 5, 6].map((bins) => (
+                          <option key={bins} value={bins}>
+                            {bins} bins
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+
+                  <div className="flex items-end">
+                    <button
+                      type="button"
+                      disabled={
+                        runningFairness ||
+                        !fairnessSliceColumn ||
+                        !activeExperiment.artifact_path
+                      }
+                      onClick={() => void handleRunFairnessAudit()}
+                      className="w-full rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#004F2E] disabled:opacity-50 dark:bg-[#006239] dark:hover:bg-[#007746]"
+                    >
+                      {runningFairness ? "Auditing…" : "Run Fairness Audit"}
+                    </button>
+                  </div>
+                </div>
+
+                {fairnessError ? (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200"
+                  >
+                    {fairnessError}
+                  </p>
+                ) : null}
+
+                {fairnessResult ? (
+                  <div className="space-y-4 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-[#5E5A50] dark:text-[#A1A1A1]">
+                        {fairnessResult.scope_disclosure}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full border border-[#E4DFD3] bg-[#FCFBF8] px-2.5 py-0.5 text-[11px] font-medium text-[#1F1E1B] dark:border-[#2E2E2E] dark:bg-[#171717] dark:text-[#EDEDED]">
+                          {fairnessResult.evaluated_on === "held_out"
+                            ? "Held-out test split"
+                            : "Full dataset"}{" "}
+                          · {fairnessResult.evaluated_rows} rows
+                        </span>
+                        {fairnessResult.positive_label ? (
+                          <span className="rounded-full border border-[#E4DFD3] bg-[#FCFBF8] px-2.5 py-0.5 font-mono text-[11px] text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#171717] dark:text-[#A1A1A1]">
+                            Positive: {fairnessResult.positive_label}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {fairnessResult.warnings.length > 0 ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200">
+                        {fairnessResult.warnings.map((w, idx) => (
+                          <p key={idx}>{w}</p>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {fairnessResult.task_type === "classification" ? (
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Disparate Impact Ratio
+                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {typeof diRatio === "number" ? diRatio.toFixed(2) : "N/A"}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${diBadge.className}`}
+                            >
+                              {diBadge.label}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Demographic Parity Gap
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {formatMetric(fairnessResult.summary.demographic_parity_diff)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Equal Opportunity Gap
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {formatMetric(fairnessResult.summary.equal_opportunity_gap)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Equalized Odds Gap
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {formatMetric(fairnessResult.summary.equalized_odds_gap)}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Worst/Best RMSE Ratio
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {typeof fairnessResult.summary.worst_group_rmse_ratio === "number"
+                              ? `${fairnessResult.summary.worst_group_rmse_ratio.toFixed(2)}x`
+                              : "N/A"}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Worst Group RMSE
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {formatMetric(fairnessResult.summary.worst_group_rmse)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Best Group RMSE
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {formatMetric(fairnessResult.summary.best_group_rmse)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                            Max |Mean Residual|
+                          </p>
+                          <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                            {formatMetric(fairnessResult.summary.max_abs_mean_residual)}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] p-3 dark:border-[#262626] dark:bg-[#171717]">
+                      <div className="h-56 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={fairnessResult.subgroups}>
+                            <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                            <XAxis
+                              dataKey="group"
+                              stroke={chartTheme.axis}
+                              tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                            />
+                            <YAxis
+                              stroke={chartTheme.axis}
+                              tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                            />
+                            <Tooltip
+                              contentStyle={fairnessTooltipStyle}
+                              itemStyle={fairnessTooltipText}
+                              labelStyle={fairnessTooltipText}
+                            />
+                            <Legend wrapperStyle={{ fontSize: "12px" }} />
+                            {fairnessResult.task_type === "regression" ? (
+                              <ReferenceLine y={0} stroke={chartTheme.tick} strokeDasharray="3 3" />
+                            ) : null}
+                            {fairnessResult.task_type === "classification" ? (
+                              <>
+                                <Bar
+                                  dataKey="positive_rate"
+                                  name="Selection Rate"
+                                  fill={isDarkTheme ? "#3ECF8E" : "#006239"}
+                                  radius={[4, 4, 0, 0]}
+                                />
+                                <Bar
+                                  dataKey="recall"
+                                  name="TPR (Recall)"
+                                  fill={isDarkTheme ? "#60A5FA" : "#2563EB"}
+                                  radius={[4, 4, 0, 0]}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                <Bar
+                                  dataKey="rmse"
+                                  name="RMSE"
+                                  fill={isDarkTheme ? "#3ECF8E" : "#006239"}
+                                  radius={[4, 4, 0, 0]}
+                                />
+                                <Bar
+                                  dataKey="mean_residual"
+                                  name="Mean Residual"
+                                  fill={isDarkTheme ? "#FBBF24" : "#D97706"}
+                                  radius={[4, 4, 0, 0]}
+                                />
+                              </>
+                            )}
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
+                      {fairnessResult.task_type === "classification" ? (
+                        <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                          <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                            <tr>
+                              <th className="whitespace-nowrap px-3 py-2">Subgroup</th>
+                              <th className="whitespace-nowrap px-3 py-2">Count</th>
+                              <th className="whitespace-nowrap px-3 py-2">Selection Rate</th>
+                              <th className="whitespace-nowrap px-3 py-2">Actual Pos Rate</th>
+                              <th className="whitespace-nowrap px-3 py-2">Accuracy</th>
+                              <th className="whitespace-nowrap px-3 py-2">Precision</th>
+                              <th className="whitespace-nowrap px-3 py-2">TPR (Recall)</th>
+                              <th className="whitespace-nowrap px-3 py-2">FPR</th>
+                              <th className="whitespace-nowrap px-3 py-2">F1</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E4DFD3] bg-[#FCFBF8] text-[#1F1E1B] dark:divide-[#2A2A2A] dark:bg-[#171717] dark:text-[#EDEDED]">
+                            {fairnessResult.subgroups.map((sg) => (
+                              <tr key={sg.group}>
+                                <td className="whitespace-nowrap px-3 py-2 font-medium">
+                                  <span>{sg.group}</span>
+                                  {sg.group === fairnessResult.reference_group ? (
+                                    <span className="ml-1.5 rounded bg-[#E6F4EC] px-1.5 py-0.5 text-[10px] font-semibold text-[#006239] dark:bg-[#006239]/20 dark:text-[#3ECF8E]">
+                                      Reference
+                                    </span>
+                                  ) : null}
+                                  {sg.low_sample ? (
+                                    <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
+                                      Low n (&lt;10)
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">{sg.count}</td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.positive_rate)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.actual_positive_rate)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.accuracy)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.precision)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.recall)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.fpr)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.f1)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <table className="min-w-full divide-y divide-[#E4DFD3] text-left text-xs dark:divide-[#2A2A2A]">
+                          <thead className="bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#1F1F1F] dark:text-[#A1A1A1]">
+                            <tr>
+                              <th className="whitespace-nowrap px-3 py-2">Subgroup</th>
+                              <th className="whitespace-nowrap px-3 py-2">Count</th>
+                              <th className="whitespace-nowrap px-3 py-2">Mean Actual</th>
+                              <th className="whitespace-nowrap px-3 py-2">Mean Predicted</th>
+                              <th className="whitespace-nowrap px-3 py-2">RMSE</th>
+                              <th className="whitespace-nowrap px-3 py-2">MAE</th>
+                              <th className="whitespace-nowrap px-3 py-2">Mean Residual</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E4DFD3] bg-[#FCFBF8] text-[#1F1E1B] dark:divide-[#2A2A2A] dark:bg-[#171717] dark:text-[#EDEDED]">
+                            {fairnessResult.subgroups.map((sg) => (
+                              <tr key={sg.group}>
+                                <td className="whitespace-nowrap px-3 py-2 font-medium">
+                                  <span>{sg.group}</span>
+                                  {sg.group === fairnessResult.reference_group ? (
+                                    <span className="ml-1.5 rounded bg-[#E6F4EC] px-1.5 py-0.5 text-[10px] font-semibold text-[#006239] dark:bg-[#006239]/20 dark:text-[#3ECF8E]">
+                                      Reference
+                                    </span>
+                                  ) : null}
+                                  {sg.low_sample ? (
+                                    <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
+                                      Low n (&lt;10)
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">{sg.count}</td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.mean_actual)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.mean_predicted)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.rmse)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.mae)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono">
+                                  {formatMetric(sg.mean_residual)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
                   </div>
                 ) : null}
               </div>

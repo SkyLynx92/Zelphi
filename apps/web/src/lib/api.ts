@@ -2406,3 +2406,89 @@ export function formatModelName(name: string | null | undefined): string {
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ");
 }
+
+export type FairnessEvaluationScope = "auto" | "held_out" | "full_dataset";
+export type FairnessEvaluatedOn = "held_out" | "full_dataset";
+
+export type FairnessAuditRequest = {
+  slice_column: string;
+  positive_label?: string | null;
+  reference_group?: string | null;
+  num_bins?: number;
+  evaluation_scope?: FairnessEvaluationScope;
+};
+
+export type FairnessSubgroupMetric = {
+  group: string;
+  count: number;
+  low_sample: boolean;
+  positive_rate?: number | null;
+  actual_positive_rate?: number | null;
+  accuracy?: number | null;
+  precision?: number | null;
+  recall?: number | null;
+  fpr?: number | null;
+  f1?: number | null;
+  mean_actual?: number | null;
+  mean_predicted?: number | null;
+  rmse?: number | null;
+  mae?: number | null;
+  mean_residual?: number | null;
+};
+
+export type FairnessSummary = {
+  headline_group_count: number;
+  low_sample_excluded_count: number;
+  demographic_parity_diff?: number | null;
+  disparate_impact_ratio?: number | null;
+  passes_four_fifths_rule?: boolean | null;
+  equal_opportunity_gap?: number | null;
+  equalized_odds_gap?: number | null;
+  worst_group_rmse?: number | null;
+  best_group_rmse?: number | null;
+  worst_group_rmse_ratio?: number | null;
+  max_abs_mean_residual?: number | null;
+};
+
+export type FairnessAuditResponse = {
+  experiment_id: string;
+  dataset_id: string;
+  task_type: TaskType;
+  target_column: string;
+  slice_column: string;
+  slice_kind: "numeric_binned" | "categorical";
+  evaluated_on: FairnessEvaluatedOn;
+  evaluated_rows: number;
+  reference_group: string;
+  positive_label?: string | null;
+  available_classes: string[];
+  scope_disclosure: string;
+  summary: FairnessSummary;
+  subgroups: FairnessSubgroupMetric[];
+  warnings: string[];
+};
+
+export async function runExperimentFairnessAudit(
+  accessToken: string,
+  experimentId: string,
+  payload: FairnessAuditRequest,
+): Promise<FairnessAuditResponse> {
+  const response = await authorizedFetch(
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/fairness-audit`,
+    accessToken,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+
+  if (!response.ok) {
+    throw await parseError(response, `Failed to run fairness audit (HTTP ${response.status}).`);
+  }
+
+  return (await response.json()) as FairnessAuditResponse;
+}

@@ -781,3 +781,99 @@ def test_chronological_forecast_inspect_train_and_compare() -> None:
     assert cmp_items[ts_exp_id]["config_summary"]["time_column"] == "order_date"
     assert cmp_items[ts_exp_id]["config_summary"]["forecast_horizon"] == 7
     assert cmp_items[ts_exp_2_id]["config_summary"]["forecast_horizon"] == 14
+
+
+def test_fairness_audit_auth_isolation_dropped_sensitive_col_and_scopes() -> None:
+    """Verify fairness audit auth, owner isolation, dropped PII column slicing, and scopes."""
+    client, headers_a, headers_b, _ = _build_client()
+    proj_resp = client.post("/api/v1/projects", headers=headers_a, json={"name": "Fairness Proj"})
+    assert proj_resp.status_code == 201
+    proj_id = proj_resp.json()["id"]
+
+    # 60-row classification dataset with protected 'gender' attribute dropped from training
+    rows = ["income,credit_score,gender,approved"]
+    for i in range(60):
+        gender = "female" if i % 2 == 0 else "male"
+        income = 80000 + (i % 5) * 5000 if gender == "male" else 35000 + (i % 5) * 3000
+        score = 720 if i % 3 != 0 else 580
+        approved = 1 if (income > 55000 and score > 620) else 0
+        rows.append(f"{income},{score},{gender},{approved}")
+    ds_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("fairness.csv", ds_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    ds_id = ds_resp.json()["id"]
+
+    exp_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Credit Approval Fair Audit",
+            "task_type": "classification",
+            "target_column": "approved",
+            "models": ["dummy_classifier", "logistic_regression"],
+            "test_size": 0.35,
+            "random_seed": 42,
+            "preprocessing": {
+                "target_column": "approved",
+                "pii_actions": {"gender": "drop"},
+            },
+        },
+    )
+    assert exp_resp.status_code == 202
+    exp_id = exp_resp.json()["id"]
+
+    # Unauthenticated -> 401
+    unauth = client.post(
+        f"/api/v1/experiments/{exp_id}/fairness-audit",
+        json={"slice_column": "gender"},
+    )
+    assert unauth.status_code == 401
+
+    # Owner isolation (User B) -> 404
+    other_user = client.post(
+        f"/api/v1/experiments/{exp_id}/fairness-audit",
+        headers=headers_b,
+        json={"slice_column": "gender"},
+    )
+    assert other_user.status_code == 404
+
+    # Invalid slice_column == target_column -> 422
+    same_target = client.post(
+        f"/api/v1/experiments/{exp_id}/fairness-audit",
+        headers=headers_a,
+        json={"slice_column": "approved"},
+    )
+    assert same_target.status_code == 422
+
+    # Valid dropped-attribute audit on reconstructed held-out split
+    held_out_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/fairness-audit",
+        headers=headers_a,
+        json={"slice_column": "gender", "evaluation_scope": "auto"},
+    )
+    assert held_out_resp.status_code == 200
+    body = held_out_resp.json()
+    assert body["slice_column"] == "gender"
+    assert body["evaluated_on"] == "held_out"
+    assert body["evaluated_rows"] == 21
+    assert {sg["group"] for sg in body["subgroups"]} == {"male", "female"}
+    assert "disparate_impact_ratio" in body["summary"]
+    assert body["summary"]["passes_four_fifths_rule"] in (True, False, None)
+
+    # Full-dataset scope evaluation + numeric quantile binning
+    full_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/fairness-audit",
+        headers=headers_a,
+        json={"slice_column": "income", "num_bins": 3, "evaluation_scope": "full_dataset"},
+    )
+    assert full_resp.status_code == 200
+    full_body = full_resp.json()
+    assert full_body["evaluated_on"] == "full_dataset"
+    assert full_body["evaluated_rows"] == 60
+    assert full_body["slice_kind"] == "numeric_binned"
+    assert len(full_body["subgroups"]) == 3

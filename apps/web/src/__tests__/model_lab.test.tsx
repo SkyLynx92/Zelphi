@@ -1246,4 +1246,208 @@ describe("DatasetModelLabPanel", () => {
     expect(anchorClickSpy).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
   });
+
+  it("runs subgroup fairness audit, displays 4/5 rule badge, low-sample pill, and subgroup table", async () => {
+    const auditCols: ColumnSchemaItem[] = [
+      ...COLUMNS,
+      {
+        name: "gender",
+        safe_name: "gender",
+        index: 2,
+        inferred_type: "categorical",
+        override_type: null,
+        effective_type: "categorical",
+        null_count: 0,
+      },
+    ];
+    const expRecord = {
+      id: "exp-fair-1",
+      project_id: "proj-1",
+      dataset_id: "ds-1",
+      preprocessing_config_id: null,
+      job_id: "job-1",
+      owner_id: "u-1",
+      name: "Fairness Classification Run",
+      task_type: "classification",
+      target_column: "churn",
+      status: "succeeded",
+      config_json: {
+        task_type: "classification",
+        target_column: "churn",
+        models: ["dummy_classifier", "logistic_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: true,
+        preprocessing: { pii_actions: { gender: "drop" } },
+      },
+      metrics_json: {
+        task_type: "classification",
+        target_column: "churn",
+        primary_metric: "f1_weighted",
+        best_model_name: "logistic_regression",
+        best_model_display_name: "Logistic Regression",
+        baseline_model_name: "dummy_classifier",
+        split: {
+          rows_before_cleaning: 50,
+          rows_after_cleaning: 50,
+          train_rows: 40,
+          test_rows: 10,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: true,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [
+          { label: "yes", count: 25, ratio: 0.5 },
+          { label: "no", count: 25, ratio: 0.5 },
+        ],
+        models: [
+          {
+            model_name: "logistic_regression",
+            display_name: "Logistic Regression",
+            is_baseline: false,
+            metrics: {
+              accuracy: 0.9,
+              precision_weighted: 0.9,
+              recall_weighted: 0.9,
+              f1_macro: 0.89,
+              f1_weighted: 0.9,
+              roc_auc: 0.94,
+              roc_auc_note: "Binary ROC-AUC computed.",
+            },
+          },
+        ],
+        warnings: [],
+        disclosure: "Evaluated strictly on held-out test rows.",
+      },
+      best_model_name: "logistic_regression",
+      artifact_path: "u-1/experiments/exp-fair-1/best_model.joblib",
+      error_code: null,
+      error_message_safe: null,
+      created_at: "2026-12-05T00:00:00Z",
+      started_at: null,
+      finished_at: "2026-12-05T00:00:02Z",
+    };
+
+    const fairnessResponse = {
+      experiment_id: "exp-fair-1",
+      dataset_id: "ds-1",
+      task_type: "classification",
+      target_column: "churn",
+      slice_column: "gender",
+      slice_kind: "categorical",
+      evaluated_on: "held_out",
+      evaluated_rows: 30,
+      reference_group: "male",
+      positive_label: "yes",
+      available_classes: ["no", "yes"],
+      scope_disclosure:
+        "Evaluated strictly on the reconstructed held-out test split (30 rows, test_size=0.2).",
+      summary: {
+        headline_group_count: 2,
+        low_sample_excluded_count: 1,
+        demographic_parity_diff: 0.35,
+        disparate_impact_ratio: 0.5625,
+        passes_four_fifths_rule: false,
+        equal_opportunity_gap: 0.2,
+        equalized_odds_gap: 0.2,
+      },
+      subgroups: [
+        {
+          group: "male",
+          count: 14,
+          low_sample: false,
+          positive_rate: 0.8,
+          actual_positive_rate: 0.7143,
+          accuracy: 0.8571,
+          precision: 0.8,
+          recall: 0.9,
+          fpr: 0.15,
+          f1: 0.84,
+        },
+        {
+          group: "female",
+          count: 12,
+          low_sample: false,
+          positive_rate: 0.45,
+          actual_positive_rate: 0.5,
+          accuracy: 0.8333,
+          precision: 0.8,
+          recall: 0.7,
+          fpr: 0.1,
+          f1: 0.75,
+        },
+        {
+          group: "non_binary",
+          count: 4,
+          low_sample: true,
+          positive_rate: 0.25,
+          actual_positive_rate: 0.5,
+          accuracy: 0.75,
+          precision: 1.0,
+          recall: 0.5,
+          fpr: 0.0,
+          f1: 0.6667,
+        },
+      ],
+      warnings: [
+        "Excluded 1 low-sample subgroup(s) (n < 10) from headline fairness ratios so small buckets do not trigger false alerts.",
+      ],
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [expRecord], limit: 50, offset: 0, count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(fairnessResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    render(
+      <DatasetModelLabPanel
+        datasetId="ds-1"
+        accessToken="token-user-a"
+        columns={auditCols}
+      />,
+    );
+
+    const sliceSelect = await screen.findByLabelText("Fairness slice column");
+    fireEvent.change(sliceSelect, { target: { value: "gender" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run Fairness Audit" }));
+
+    expect(await screen.findByText("Disparity")).toBeInTheDocument();
+    expect(screen.getByText("0.56")).toBeInTheDocument();
+    expect(screen.getByText("Reference")).toBeInTheDocument();
+    expect(screen.getByText("Low n (<10)")).toBeInTheDocument();
+    expect(screen.getByText("non_binary")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Excluded 1 low-sample subgroup\(s\) \(n < 10\)/),
+    ).toBeInTheDocument();
+
+    const auditCall = fetchSpy.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/experiments/exp-fair-1/fairness-audit"),
+    );
+    expect(auditCall).toBeDefined();
+    expect(JSON.parse(String(auditCall![1]?.body))).toEqual({
+      slice_column: "gender",
+      positive_label: null,
+      reference_group: null,
+      num_bins: 4,
+      evaluation_scope: "auto",
+    });
+  });
 });

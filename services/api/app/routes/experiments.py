@@ -2,17 +2,22 @@
 
 import contextlib
 import gc
+import math
 import re
 from collections.abc import Iterator
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
+import numpy as np
+import pandas as pd
 from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
+from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
 from ml.drift import DriftValidationError, compute_batch_drift
+from ml.fairness import FairnessValidationError, compute_fairness_audit, prepare_slice_groups
 from ml.forecasting import augment_forecast_dataframe
 from ml.preprocessing.config import PiiAction, PreprocessingConfig
 from ml.privacy import apply_pii_actions, apply_pii_actions_to_mapping
@@ -45,6 +50,8 @@ from services.api.app.schemas import (
     ExperimentCreateRequest,
     ExperimentListResponse,
     ExperimentResponse,
+    FairnessAuditRequest,
+    FairnessAuditResponse,
     FeatureImportanceItem,
     InferenceFeatureSchema,
     InferenceSchemaResponse,
@@ -820,4 +827,335 @@ async def analyze_experiment_batch_drift(
         baseline_df = None
         pipeline = None
         batch_preds = None
+        gc.collect()
+
+
+def _select_fairness_eval_indices(
+    *,
+    feature_df: pd.DataFrame,
+    y_all: pd.Series,
+    raw_slice_all: pd.Series,
+    experiment: ExperimentResponse,
+    slice_col: str,
+    num_bins: int,
+    evaluation_scope: str,
+) -> tuple[pd.Index[Any], str, str, list[str]]:
+    route_warnings: list[str] = []
+    if evaluation_scope == "full_dataset":
+        return (
+            feature_df.index,
+            "full_dataset",
+            (
+                f"Evaluated across the full dataset ({len(feature_df):,} rows, "
+                "including training rows)."
+            ),
+            route_warnings,
+        )
+
+    is_chrono = experiment.config_json.split_strategy == "chronological"
+    candidate_idx: pd.Index[Any] | None = None
+    fallback_reason: str | None = None
+
+    metrics_dict = experiment.metrics_json if isinstance(experiment.metrics_json, dict) else {}
+    raw_split = metrics_dict.get("split")
+    split_meta: dict[str, Any] = raw_split if isinstance(raw_split, dict) else {}
+    expected_cleaned = split_meta.get("rows_after_cleaning")
+    if (
+        not is_chrono
+        and expected_cleaned is not None
+        and int(expected_cleaned) != int(len(feature_df))
+    ):
+        fallback_reason = "projected row count differs from training cleaning row count"
+    elif is_chrono:
+        total_rows = int(len(feature_df))
+        n_test = min(
+            max(3, int(round(total_rows * experiment.config_json.test_size))),
+            total_rows - 12,
+        )
+        if total_rows >= 15 and n_test >= 2:
+            candidate_idx = feature_df.index[total_rows - n_test :]
+        else:
+            fallback_reason = "chronological dataset has too few rows to isolate a held-out window"
+    else:
+        if len(feature_df) < 10:
+            fallback_reason = "dataset has fewer than 10 valid rows"
+        else:
+            stratify_series: pd.Series | None = None
+            if experiment.task_type == "classification" and experiment.config_json.stratify:
+                counts = y_all.value_counts()
+                min_class_count = int(counts.min()) if not counts.empty else 0
+                test_frac = experiment.config_json.test_size
+                min_test_rows = max(1, int(math.floor(len(feature_df) * test_frac)))
+                if min_class_count >= 2 and min_test_rows >= len(counts):
+                    stratify_series = y_all
+            _, candidate_idx = train_test_split(
+                feature_df.index,
+                test_size=experiment.config_json.test_size,
+                random_state=experiment.config_json.random_seed,
+                stratify=stratify_series,
+            )
+
+    if candidate_idx is not None:
+        try:
+            grouped_sub, cand_groups, _, _ = prepare_slice_groups(
+                raw_slice_all.loc[candidate_idx].reset_index(drop=True),
+                num_bins=num_bins,
+            )
+            valid_subgroups = [g for g in cand_groups if int((grouped_sub == g).sum()) > 0]
+        except FairnessValidationError:
+            valid_subgroups = []
+
+        if len(valid_subgroups) >= 2:
+            return (
+                candidate_idx,
+                "held_out",
+                (
+                    f"Evaluated strictly on the reconstructed held-out test split "
+                    f"({len(candidate_idx):,} rows, test_size={experiment.config_json.test_size})."
+                ),
+                route_warnings,
+            )
+        fallback_reason = (
+            f"held-out test split contained fewer than 2 non-empty subgroups for '{slice_col}'"
+        )
+
+    reason_text = fallback_reason or "held-out split could not be reconstructed"
+    msg = f"Fell back to full dataset ({len(feature_df):,} rows) because {reason_text}."
+    route_warnings.append(msg)
+    return feature_df.index, "full_dataset", msg, route_warnings
+
+
+@router.post(
+    "/experiments/{experiment_id}/fairness-audit",
+    response_model=FairnessAuditResponse,
+)
+def audit_experiment_fairness(
+    experiment_id: UUID,
+    payload: FairnessAuditRequest,
+    request: Request,
+    user: CurrentUser,
+    dataset_repo: DatasetRepo,
+    storage: DatasetStorageDep,
+    experiment_repo: ExperimentRepo,
+    artifact_storage: ArtifactStorageDep,
+) -> FairnessAuditResponse:
+    """Audit subgroup fairness and bias across held-out or full projected source dataset rows."""
+    enforce_user_rate_limit(request, user, bucket="compute")
+
+    dataset_bytes: bytes | None = None
+    df: pd.DataFrame | None = None
+    feature_df: pd.DataFrame | None = None
+    eval_features: pd.DataFrame | None = None
+    pipeline: Pipeline | None = None
+    y_pred: Any = None
+
+    try:
+        experiment, pipeline = _load_owned_experiment_pipeline(
+            user, experiment_id, experiment_repo, artifact_storage
+        )
+        slice_col = payload.slice_column.strip()
+        target_col = experiment.target_column.strip()
+        if slice_col == target_col:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Slice column cannot be the same as the target column.",
+            )
+
+        try:
+            numeric_features, categorical_features = extract_feature_groups(pipeline)
+        except InferenceValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+
+        raw_classes = getattr(pipeline, "classes_", None)
+        known_classes = [str(c) for c in raw_classes] if raw_classes is not None else None
+
+        dataset = dataset_repo.get_for_user(user, experiment.dataset_id)
+        if dataset is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Source training dataset is no longer available for fairness auditing.",
+            )
+
+        is_chrono = experiment.config_json.split_strategy == "chronological"
+        raw_model_feats = [
+            f
+            for f in [*numeric_features, *categorical_features]
+            if not (is_chrono and f.startswith("ts_"))
+        ]
+        time_col = (experiment.config_json.time_column or "").strip() if is_chrono else ""
+        keep_cols = {*raw_model_feats, target_col, slice_col}
+        if time_col:
+            keep_cols.add(time_col)
+
+        settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+        max_source_bytes = settings.max_upload_mb * 1024 * 1024
+        dataset_bytes = storage.download_bytes(user, dataset.storage_path)
+        try:
+            df = load_dataset_dataframe(
+                dataset_bytes,
+                dataset.file_type,
+                max_bytes=max_source_bytes,
+                usecols=lambda col: str(col).strip() in keep_cols,
+            )
+        except DatasetValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+        finally:
+            dataset_bytes = None
+
+        df.columns = [str(c).strip() for c in df.columns]
+        if slice_col not in df.columns:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Slice column '{slice_col}' was not found in the source dataset.",
+            )
+        if target_col not in df.columns:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Target column '{target_col}' was not found in the source dataset.",
+            )
+
+        prep_cfg = experiment.config_json.preprocessing
+        model_and_target_cols = [
+            c
+            for c in df.columns
+            if c in set(raw_model_feats) or c == target_col or (time_col and c == time_col)
+        ]
+        if prep_cfg.drop_duplicates and model_and_target_cols:
+            df = df.drop_duplicates(subset=model_and_target_cols).reset_index(drop=True)
+        if prep_cfg.missing_row_policy == "drop_any" and model_and_target_cols:
+            req_cols = [c for c in df.columns if c in set(raw_model_feats) or c == target_col]
+            if req_cols:
+                df = df.dropna(subset=req_cols).reset_index(drop=True)
+
+        route_warnings: list[str] = []
+        if experiment.task_type == "classification":
+            df = df.loc[df[target_col].notna()].reset_index(drop=True)
+        else:
+            y_num = pd.to_numeric(df[target_col], errors="coerce")
+            valid_y = y_num.notna() & np.isfinite(y_num.to_numpy(dtype=float))
+            if is_chrono and time_col and time_col in df.columns:
+                parsed_ts = pd.to_datetime(df[time_col], errors="coerce", utc=True)
+                keep_mask = valid_y & parsed_ts.notna()
+                df = df.loc[keep_mask].copy()
+                df["__zelphi_audit_ts__"] = parsed_ts.loc[keep_mask].to_numpy()
+                df = df.sort_values("__zelphi_audit_ts__", kind="mergesort").reset_index(drop=True)
+                df = df.drop(columns=["__zelphi_audit_ts__"])
+            else:
+                df = df.loc[valid_y].reset_index(drop=True)
+
+        if len(df) > _MAX_BATCH_ROWS:
+            original_rows = int(len(df))
+            if is_chrono:
+                df = df.iloc[-_MAX_BATCH_ROWS:].reset_index(drop=True)
+                route_warnings.append(
+                    f"Retained the most recent {_MAX_BATCH_ROWS:,} of {original_rows:,} "
+                    "chronological rows to stay within memory limits."
+                )
+            else:
+                df = df.sample(
+                    n=_MAX_BATCH_ROWS,
+                    random_state=experiment.config_json.random_seed,
+                ).reset_index(drop=True)
+                route_warnings.append(
+                    f"Sampled {_MAX_BATCH_ROWS:,} of {original_rows:,} rows to stay within "
+                    "memory limits."
+                )
+
+        if df.empty:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="No valid rows remain after target filtering to run fairness auditing.",
+            )
+
+        y_all = (
+            df[target_col].map(str)
+            if experiment.task_type == "classification"
+            else pd.to_numeric(df[target_col], errors="coerce").astype(np.float64)
+        )
+        raw_slice_all = df[slice_col].copy()
+
+        feature_df = df.copy()
+        df = None
+        transform_actions = _get_transform_pii_actions(experiment)
+        if transform_actions:
+            feature_df = apply_pii_actions(feature_df, transform_actions, include_drop=False)
+        if is_chrono:
+            feature_df = augment_forecast_dataframe(
+                feature_df,
+                experiment.config_json.model_dump(mode="json"),
+                [*numeric_features, *categorical_features],
+            )
+
+        eval_idx, evaluated_on, scope_disclosure, split_warnings = _select_fairness_eval_indices(
+            feature_df=feature_df,
+            y_all=y_all,
+            raw_slice_all=raw_slice_all,
+            experiment=experiment,
+            slice_col=slice_col,
+            num_bins=payload.num_bins,
+            evaluation_scope=payload.evaluation_scope,
+        )
+        route_warnings.extend(split_warnings)
+
+        eval_features = feature_df.loc[eval_idx].reset_index(drop=True)
+        eval_y = y_all.loc[eval_idx].reset_index(drop=True)
+        eval_slice = raw_slice_all.loc[eval_idx].reset_index(drop=True)
+        feature_df = None
+        raw_slice_all = None
+        y_all = None
+
+        try:
+            y_pred = predict_batch_values(pipeline, experiment.task_type, eval_features)
+        except InferenceValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+        finally:
+            pipeline = None
+            eval_features = None
+            gc.collect()
+
+        try:
+            audit_result = compute_fairness_audit(
+                task_type=experiment.task_type,
+                y_true=eval_y,
+                y_pred=y_pred,
+                slice_series=eval_slice,
+                slice_column=slice_col,
+                target_column=target_col,
+                evaluated_on="held_out" if evaluated_on == "held_out" else "full_dataset",
+                scope_disclosure=scope_disclosure,
+                positive_label=payload.positive_label,
+                reference_group=payload.reference_group,
+                num_bins=payload.num_bins,
+                known_classes=known_classes,
+                extra_warnings=route_warnings,
+            )
+        except FairnessValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
+
+        return FairnessAuditResponse(
+            experiment_id=experiment.id,
+            dataset_id=dataset.id,
+            task_type=experiment.task_type,
+            target_column=experiment.target_column,
+            **audit_result,
+        )
+    finally:
+        dataset_bytes = None
+        df = None
+        feature_df = None
+        eval_features = None
+        pipeline = None
+        y_pred = None
         gc.collect()
