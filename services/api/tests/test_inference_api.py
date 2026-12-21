@@ -543,3 +543,81 @@ def test_chronological_forecast_inference_batch_and_drift_compatibility() -> Non
     drift_body = drift_resp.json()
     assert drift_body["batch_row_count"] == 5
     assert drift_body["features_evaluated"] >= 5
+
+
+def test_pii_actions_replayed_cleanly_in_single_and_batch_inference() -> None:
+    """Verify models with mask/hash pii_actions replay guardrails in single and batch inference."""
+    client, headers_a, _, _ = _build_client()
+    proj_resp = client.post("/api/v1/projects", headers=headers_a, json={"name": "PII Infer Proj"})
+    assert proj_resp.status_code == 201
+    proj_id = proj_resp.json()["id"]
+
+    rows = ["email,phone,age,churn"]
+    for i in range(30):
+        label = "yes" if i % 2 else "no"
+        rows.append(f"user{i % 3}@corp.io,+1-555-200-{1000 + (i % 3):04d},{22 + i},{label}")
+    raw_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("pii_churn.csv", raw_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    dataset_id = ds_resp.json()["id"]
+
+    exp_resp = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "PII Guarded Classifier",
+            "task_type": "classification",
+            "target_column": "churn",
+            "models": ["logistic_regression"],
+            "preprocessing": {
+                "pii_actions": {"email": "mask", "phone": "hash"},
+            },
+        },
+    )
+    assert exp_resp.status_code == 202
+    exp_id = exp_resp.json()["id"]
+
+    schema_resp = client.get(f"/api/v1/experiments/{exp_id}/inference-schema", headers=headers_a)
+    assert schema_resp.status_code == 200
+    feats = {f["name"]: f for f in schema_resp.json()["features"]}
+    assert str(feats["email"]["default_value"]).startswith("u***@")
+    assert str(feats["phone"]["default_value"]).startswith("pii_hash_")
+
+    # Single-row prediction with RAW PII inputs vs ALREADY-TRANSFORMED defaults match cleanly.
+    raw_pred = client.post(
+        f"/api/v1/experiments/{exp_id}/predict",
+        headers=headers_a,
+        json={"inputs": {"email": "user0@corp.io", "phone": "+1-555-200-1000", "age": 30}},
+    )
+    assert raw_pred.status_code == 200
+
+    default_pred = client.post(
+        f"/api/v1/experiments/{exp_id}/predict",
+        headers=headers_a,
+        json={
+            "inputs": {
+                "email": "u***@corp.io",
+                "phone": feats["phone"]["default_value"],
+                "age": 30,
+            }
+        },
+    )
+    assert default_pred.status_code == 200
+    assert raw_pred.json()["probabilities"] == default_pred.json()["probabilities"]
+
+    # Batch CSV with RAW PII rows replays mask/hash cleanly
+    batch_csv = (
+        b"email,phone,age\nuser0@corp.io,+1-555-200-1000,30\nuser1@corp.io,+1-555-200-1001,35\n"
+    )
+    batch_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("raw_pii_batch.csv", batch_csv, "text/csv")},
+    )
+    assert batch_resp.status_code == 200
+    assert len(batch_resp.text.strip().splitlines()) == 3

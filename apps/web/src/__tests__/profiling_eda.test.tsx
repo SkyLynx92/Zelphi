@@ -207,4 +207,88 @@ describe("DatasetProfilePanel and DatasetEdaPanel", () => {
     expect(screen.getByText(/Showing deterministic sample of/i)).toBeInTheDocument();
     expect(screen.getByText(/does not imply causation/i)).toBeInTheDocument();
   });
+
+  it("renders Privacy & PII Scan banner, column badges, and Configure PII Guardrails trigger", async () => {
+    const onConfigurePii = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          dataset_id: "ds-1",
+          job_id: "job-pii",
+          computed_at: "2026-12-21T08:00:00Z",
+          profile: {
+            summary: {
+              row_count: 20,
+              column_count: 2,
+              duplicate_row_count: 0,
+              duplicate_row_pct: 0,
+              total_missing_cells: 0,
+              total_missing_pct: 0,
+              memory_estimate_bytes: 1024,
+              iqr_multiplier: 1.5,
+              constant_columns: [],
+              potential_id_columns: [],
+              high_missing_columns: [],
+              pii_findings: [
+                {
+                  column: "email",
+                  pii_type: "email",
+                  confidence: "high",
+                  match_ratio: 1.0,
+                  sample_count: 20,
+                  recommended_action: "mask",
+                },
+              ],
+            },
+            columns: [
+              {
+                name: "email",
+                safe_name: "email",
+                effective_type: "categorical",
+                non_null_count: 20,
+                missing_count: 0,
+                missing_pct: 0,
+                unique_count: 20,
+                cardinality_ratio: 1.0,
+                is_constant: false,
+                is_potential_id: true,
+                pii_finding: {
+                  column: "email",
+                  pii_type: "email",
+                  confidence: "high",
+                  match_ratio: 1.0,
+                  sample_count: 20,
+                  recommended_action: "mask",
+                },
+                numeric_stats: null,
+                categorical_stats: {
+                  top_values: [{ value: "a***@example.com", count: 10, pct: 50 }],
+                  other_count: 10,
+                },
+                datetime_stats: null,
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      <DatasetProfilePanel
+        datasetId="ds-1"
+        accessToken="jwt-alice"
+        onConfigurePii={onConfigurePii}
+      />,
+    );
+
+    const piiRegion = await screen.findByRole("region", { name: "Privacy and PII scan" });
+    expect(piiRegion).toHaveTextContent(/1 flagged column/i);
+    expect(piiRegion).toHaveTextContent(/100% match/i);
+    expect(screen.getByText("PII: email")).toBeInTheDocument();
+    expect(screen.getByText(/a\*\*\*@example\.com/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Configure PII Guardrails/i }));
+    expect(onConfigurePii).toHaveBeenCalledTimes(1);
+  });
 });

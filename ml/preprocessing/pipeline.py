@@ -20,8 +20,9 @@ from sklearn.preprocessing import (
 )
 
 from ml.datasets.io import infer_schema
-from ml.preprocessing.config import PreprocessingConfig
+from ml.preprocessing.config import PiiAction, PreprocessingConfig
 from ml.preprocessing.transformers import IQRClipper
+from ml.privacy import apply_pii_actions
 
 
 class PreprocessingValidationError(Exception):
@@ -92,9 +93,25 @@ def apply_stateless_row_cleaning(
                 f"Selected feature(s) not found in dataset: {', '.join(missing_selected)}.",
             )
 
+    missing_pii = [col for col in config.pii_actions if col not in existing]
+    if missing_pii:
+        raise PreprocessingValidationError(
+            "COLUMN_NOT_FOUND",
+            f"PII guardrail column(s) not found in dataset: {', '.join(missing_pii)}.",
+        )
+
+    pii_transform_actions: dict[str, PiiAction] = {
+        col: act for col, act in config.pii_actions.items() if act in ("mask", "hash")
+    }
+    pii_drop_cols = [col for col, act in config.pii_actions.items() if act == "drop"]
+
     rows_before = int(len(working))
-    if config.drop_columns:
-        working = working.drop(columns=config.drop_columns)
+    if pii_transform_actions:
+        working = apply_pii_actions(working, pii_transform_actions, include_drop=False)
+
+    all_drop_cols = list(dict.fromkeys([*config.drop_columns, *pii_drop_cols]))
+    if all_drop_cols:
+        working = working.drop(columns=all_drop_cols)
 
     duplicates_removed = 0
     if config.drop_duplicates:
@@ -117,6 +134,7 @@ def apply_stateless_row_cleaning(
         "rows_after_cleaning": int(len(working)),
         "duplicates_removed": duplicates_removed,
         "missing_rows_removed": missing_rows_removed,
+        "pii_columns_acted": len(config.pii_actions),
     }
 
 
@@ -137,17 +155,24 @@ def resolve_feature_groups(
                 if col_name in type_map:
                     type_map[col_name] = str(item["effective_type"])
 
+    for col_name, action in config.pii_actions.items():
+        if action in ("mask", "hash") and col_name in type_map:
+            type_map[col_name] = "categorical"
+
+    pii_drop_set = {col for col, act in config.pii_actions.items() if act == "drop"}
+    excluded = set(config.drop_columns) | pii_drop_set
+
     if config.selected_features is not None:
         candidate_features = [
             col
             for col in config.selected_features
-            if col != config.target_column and col not in config.drop_columns and col in df.columns
+            if col != config.target_column and col not in excluded and col in df.columns
         ]
     else:
         candidate_features = [
             str(col)
             for col in df.columns
-            if str(col) != config.target_column and str(col) not in config.drop_columns
+            if str(col) != config.target_column and str(col) not in excluded
         ]
 
     numeric_features: list[str] = []
@@ -315,6 +340,10 @@ def build_cleaned_dataframe(
                 col_name = str(item["name"])
                 if col_name in type_map:
                     type_map[col_name] = str(item["effective_type"])
+
+    for col_name, action in config.pii_actions.items():
+        if action in ("mask", "hash") and col_name in type_map:
+            type_map[col_name] = "categorical"
 
     numeric_cols = [
         str(col)
@@ -546,6 +575,13 @@ def preview_preprocessing_pipeline(
         f"Categorical ({len(categorical_features)} cols): impute={config.categorical_imputation}, "
         f"encode={config.categorical_encoding}",
     ]
+    if config.pii_actions:
+        actions_summary = ", ".join(
+            f"{col}={act}" for col, act in sorted(config.pii_actions.items())
+        )
+        pipeline_steps.insert(
+            0, f"PII guardrails ({len(config.pii_actions)} cols): {actions_summary}"
+        )
     if "feature_selector" in pipeline.named_steps:
         pipeline_steps.append(
             f"Feature selection: VarianceThreshold(threshold={config.variance_threshold})"

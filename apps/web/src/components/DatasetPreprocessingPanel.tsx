@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   createPreprocessingConfig,
   deletePreprocessingConfig,
   exportCleanedDatasetCsv,
   exportCleanedDatasetCsvFromConfig,
+  getDatasetProfile,
   listPreprocessingConfigs,
   previewPreprocessing,
   type CategoricalEncodingStrategy,
@@ -16,10 +17,150 @@ import {
   type NumericImputationStrategy,
   type NumericScalingStrategy,
   type OutlierMethod,
+  type PiiAction,
+  type PiiFinding,
   type PreprocessingConfig,
   type PreprocessingConfigRecord,
   type PreprocessingPreviewResponse,
 } from "@/lib/api";
+
+const NON_PERSON_NAME_ALLOWLIST = new Set([
+  "product_name",
+  "company_name",
+  "org_name",
+  "organization_name",
+  "file_name",
+  "filename",
+  "dataset_name",
+  "model_name",
+  "project_name",
+  "store_name",
+  "city_name",
+  "country_name",
+  "state_name",
+  "category_name",
+  "brand_name",
+  "plan_name",
+  "item_name",
+]);
+
+const PERSON_NAME_EXACT = new Set([
+  "full_name",
+  "first_name",
+  "last_name",
+  "fname",
+  "lname",
+  "customer_name",
+  "patient_name",
+  "employee_name",
+  "person_name",
+  "client_name",
+  "contact_name",
+  "applicant_name",
+]);
+
+function inferClientPiiHints(columns: ColumnSchemaItem[]): PiiFinding[] {
+  const hints: PiiFinding[] = [];
+  for (const col of columns) {
+    if (col.effective_type === "boolean" || col.effective_type === "datetime") continue;
+    const norm = col.name
+      .trim()
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9]+/g, "_")
+      .replaceAll(/^_+|_+$/g, "");
+    if (!norm) continue;
+    const tokens = new Set(norm.split("_").filter(Boolean));
+    if (tokens.has("email") || tokens.has("mail")) {
+      hints.push({
+        column: col.name,
+        pii_type: "email",
+        confidence: "medium",
+        match_ratio: 0,
+        sample_count: 0,
+        recommended_action: "mask",
+      });
+    } else if (
+      tokens.has("ssn") ||
+      tokens.has("tin") ||
+      tokens.has("passport") ||
+      norm.includes("social_security") ||
+      norm.includes("tax_id") ||
+      norm.includes("national_id")
+    ) {
+      hints.push({
+        column: col.name,
+        pii_type: "ssn_or_gov_id_like",
+        confidence: "medium",
+        match_ratio: 0,
+        sample_count: 0,
+        recommended_action: "drop",
+      });
+    } else if (
+      norm.includes("credit_card") ||
+      norm.includes("payment_card") ||
+      tokens.has("card") ||
+      tokens.has("pan")
+    ) {
+      hints.push({
+        column: col.name,
+        pii_type: "credit_card_like",
+        confidence: "medium",
+        match_ratio: 0,
+        sample_count: 0,
+        recommended_action: "drop",
+      });
+    } else if (
+      norm === "ip" ||
+      norm === "ip_address" ||
+      norm === "ip_addr" ||
+      norm === "client_ip" ||
+      norm === "remote_ip"
+    ) {
+      hints.push({
+        column: col.name,
+        pii_type: "ip_address",
+        confidence: "medium",
+        match_ratio: 0,
+        sample_count: 0,
+        recommended_action: "mask",
+      });
+    } else if (
+      tokens.has("phone") ||
+      tokens.has("mobile") ||
+      tokens.has("tel") ||
+      tokens.has("telephone") ||
+      tokens.has("cell") ||
+      tokens.has("whatsapp")
+    ) {
+      hints.push({
+        column: col.name,
+        pii_type: "phone",
+        confidence: "medium",
+        match_ratio: 0,
+        sample_count: 0,
+        recommended_action: "mask",
+      });
+    } else if (
+      col.effective_type !== "numeric" &&
+      !NON_PERSON_NAME_ALLOWLIST.has(norm) &&
+      (PERSON_NAME_EXACT.has(norm) ||
+        norm.endsWith("_first_name") ||
+        norm.endsWith("_last_name") ||
+        norm.endsWith("_full_name") ||
+        norm.endsWith("_person_name"))
+    ) {
+      hints.push({
+        column: col.name,
+        pii_type: "name_hint",
+        confidence: "low",
+        match_ratio: 0,
+        sample_count: 0,
+        recommended_action: "drop",
+      });
+    }
+  }
+  return hints;
+}
 
 const DEFAULT_CONFIG: PreprocessingConfig = {
   target_column: null,
@@ -38,6 +179,7 @@ const DEFAULT_CONFIG: PreprocessingConfig = {
   variance_threshold: null,
   test_size: 0.2,
   random_seed: 42,
+  pii_actions: {},
 };
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -77,6 +219,7 @@ export function DatasetPreprocessingPanel({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreprocessingPreviewResponse | null>(null);
   const [splitTab, setSplitTab] = useState<"train" | "test">("train");
+  const [profilePiiFindings, setProfilePiiFindings] = useState<PiiFinding[] | null>(null);
 
   const loadSavedConfigs = useCallback(
     async (signal?: AbortSignal) => {
@@ -101,14 +244,45 @@ export function DatasetPreprocessingPanel({
   useEffect(() => {
     const controller = new AbortController();
     void loadSavedConfigs(controller.signal);
+    void getDatasetProfile(accessToken, datasetId, controller.signal)
+      .then((res) => {
+        setProfilePiiFindings(res.profile.summary.pii_findings ?? []);
+      })
+      .catch(() => {
+        // Silently ignore missing (404) profile so unprofiled datasets stay clean.
+      });
     return () => controller.abort();
-  }, [loadSavedConfigs]);
+  }, [accessToken, datasetId, loadSavedConfigs]);
+
+  const effectivePiiFindings = useMemo<PiiFinding[]>(() => {
+    const byCol = new Map<string, PiiFinding>();
+    for (const hint of inferClientPiiHints(columns)) {
+      byCol.set(hint.column, hint);
+    }
+    for (const finding of profilePiiFindings ?? []) {
+      byCol.set(finding.column, finding);
+    }
+    for (const colName of Object.keys(config.pii_actions ?? {})) {
+      if (!byCol.has(colName)) {
+        byCol.set(colName, {
+          column: colName,
+          pii_type: "configured_guardrail",
+          confidence: "low",
+          match_ratio: 0,
+          sample_count: 0,
+          recommended_action: "drop",
+        });
+      }
+    }
+    return Array.from(byCol.values());
+  }, [columns, config.pii_actions, profilePiiFindings]);
 
   function resolveConfigForSubmit(): PreprocessingConfig {
     const trimmedVariance = varianceInput.trim();
     const parsedVariance = trimmedVariance ? Number(trimmedVariance) : null;
     return {
       ...config,
+      pii_actions: config.pii_actions ?? {},
       variance_threshold:
         parsedVariance !== null && !Number.isNaN(parsedVariance) ? parsedVariance : null,
     };
@@ -116,17 +290,58 @@ export function DatasetPreprocessingPanel({
 
   function handleTargetChange(nextTarget: string) {
     const targetVal = nextTarget === "__none__" ? null : nextTarget;
-    setConfig((prev) => ({
-      ...prev,
-      target_column: targetVal,
-      drop_columns: targetVal
-        ? prev.drop_columns.filter((col) => col !== targetVal)
-        : prev.drop_columns,
-      missing_row_policy:
-        targetVal === null && prev.missing_row_policy === "drop_target_only"
-          ? "keep"
-          : prev.missing_row_policy,
-    }));
+    setConfig((prev) => {
+      const nextPii = { ...(prev.pii_actions ?? {}) };
+      if (targetVal && targetVal in nextPii) {
+        delete nextPii[targetVal];
+      }
+      return {
+        ...prev,
+        target_column: targetVal,
+        drop_columns: targetVal
+          ? prev.drop_columns.filter((col) => col !== targetVal)
+          : prev.drop_columns,
+        pii_actions: nextPii,
+        missing_row_policy:
+          targetVal === null && prev.missing_row_policy === "drop_target_only"
+            ? "keep"
+            : prev.missing_row_policy,
+      };
+    });
+  }
+
+  function handleSetPiiAction(colName: string, action: "keep" | PiiAction) {
+    if (colName === config.target_column) return;
+    setConfig((prev) => {
+      const nextPii = { ...(prev.pii_actions ?? {}) };
+      if (action === "keep") {
+        delete nextPii[colName];
+      } else {
+        nextPii[colName] = action;
+      }
+      return {
+        ...prev,
+        pii_actions: nextPii,
+        drop_columns: prev.drop_columns.filter((c) => c !== colName),
+      };
+    });
+  }
+
+  function handleApplyRecommendedPiiActions() {
+    setConfig((prev) => {
+      const nextPii = { ...(prev.pii_actions ?? {}) };
+      const droppedByRecommended = new Set<string>();
+      for (const item of effectivePiiFindings) {
+        if (item.column === prev.target_column) continue;
+        nextPii[item.column] = item.recommended_action;
+        droppedByRecommended.add(item.column);
+      }
+      return {
+        ...prev,
+        pii_actions: nextPii,
+        drop_columns: prev.drop_columns.filter((c) => !droppedByRecommended.has(c)),
+      };
+    });
   }
 
   function handleToggleDropColumn(colName: string) {
@@ -143,7 +358,10 @@ export function DatasetPreprocessingPanel({
   }
 
   function handleLoadSaved(record: PreprocessingConfigRecord) {
-    setConfig(record.config_json);
+    setConfig({
+      ...record.config_json,
+      pii_actions: record.config_json.pii_actions ?? {},
+    });
     setConfigName(record.name);
     setIsDefault(record.is_default);
     setVarianceInput(
@@ -576,6 +794,101 @@ export function DatasetPreprocessingPanel({
             </div>
           </div>
         ) : null}
+
+        <div
+          aria-label="Privacy and PII guardrails"
+          className="mt-5 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                Privacy &amp; PII Guardrails
+              </h3>
+              <p className="mt-0.5 text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                Drop, mask, or SHA-256 hash flagged sensitive columns before previews, Cleaned CSV
+                exports, or model training.
+              </p>
+            </div>
+            {effectivePiiFindings.length > 0 ? (
+              <button
+                type="button"
+                onClick={handleApplyRecommendedPiiActions}
+                className="rounded-md border border-[#3ECF8E]/40 bg-[#006239] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004F2E] dark:bg-[#006239] dark:hover:bg-[#007746]"
+              >
+                Apply Recommended Actions
+              </button>
+            ) : null}
+          </div>
+
+          {effectivePiiFindings.length === 0 ? (
+            <p className="mt-2 inline-block rounded-md border border-[#E4DFD3] bg-[#FCFBF8] px-2.5 py-1 text-[11px] text-[#5E5A50] dark:border-[#2A2A2A] dark:bg-[#171717] dark:text-[#898989]">
+              No PII columns detected — run Data Profile for full value scanning.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2">
+              {effectivePiiFindings.map((finding) => {
+                const isTarget = finding.column === config.target_column;
+                const activeAction: "keep" | PiiAction =
+                  config.pii_actions?.[finding.column] ?? "keep";
+                return (
+                  <div
+                    key={finding.column}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 text-xs dark:border-[#2A2A2A] dark:bg-[#171717]"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                        {finding.column}
+                      </span>
+                      <span className="rounded bg-[#F0ECE3] px-1.5 py-0.5 text-[10px] font-medium text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]">
+                        {finding.pii_type.replaceAll("_", " ")} · {finding.confidence}
+                      </span>
+                      {finding.sample_count > 0 && finding.match_ratio > 0 ? (
+                        <span className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                          {Math.round(finding.match_ratio * 100)}% match
+                        </span>
+                      ) : null}
+                      {isTarget ? (
+                        <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                          (Target column cannot be guarded)
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label={`PII action for ${finding.column}`}
+                      className="inline-flex rounded-md border border-[#E4DFD3] bg-[#F0ECE3] p-0.5 dark:border-[#2E2E2E] dark:bg-[#141414]"
+                    >
+                      {(["keep", "drop", "mask", "hash"] as const).map((option) => {
+                        const selected = activeAction === option;
+                        const activeClass =
+                          option === "drop"
+                            ? "border border-rose-500/40 bg-rose-700 text-white shadow-sm dark:bg-rose-700"
+                            : "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm";
+                        return (
+                          <button
+                            key={option}
+                            type="button"
+                            disabled={isTarget}
+                            aria-pressed={selected}
+                            onClick={() => handleSetPiiAction(finding.column, option)}
+                            className={`rounded px-2.5 py-1 text-[11px] font-medium capitalize transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                              selected
+                                ? activeClass
+                                : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                            }`}
+                          >
+                            {option}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         <div className="mt-6 flex flex-wrap items-end justify-between gap-4 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
           <div className="flex flex-wrap items-end gap-3">

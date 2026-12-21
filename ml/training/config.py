@@ -73,6 +73,8 @@ class TrainingConfig(BaseModel):
                 raise ValueError("time_column cannot be the same as target_column.")
             if self.time_column in self.preprocessing.drop_columns:
                 raise ValueError("time_column cannot be listed in preprocessing.drop_columns.")
+            if self.preprocessing.pii_actions.get(self.time_column) == "drop":
+                raise ValueError("time_column cannot have pii_actions='drop'.")
             self.stratify = False
 
         allowed = (
@@ -112,6 +114,8 @@ class TrainingConfig(BaseModel):
         )
         if self.target_column in self.preprocessing.drop_columns:
             raise ValueError("Target column cannot be listed in preprocessing.drop_columns.")
+        if self.target_column in self.preprocessing.pii_actions:
+            raise ValueError("Target column cannot have a PII action configured.")
         if (
             self.preprocessing.selected_features is not None
             and self.target_column in self.preprocessing.selected_features

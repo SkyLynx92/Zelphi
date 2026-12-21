@@ -583,6 +583,17 @@ export interface ProfileCategoricalValue {
   pct: number;
 }
 
+export type PiiAction = "drop" | "mask" | "hash";
+
+export type PiiFinding = {
+  column: string;
+  pii_type: string;
+  confidence: "high" | "medium" | "low";
+  match_ratio: number;
+  sample_count: number;
+  recommended_action: PiiAction;
+};
+
 export interface ProfileColumnItem {
   name: string;
   safe_name: string;
@@ -594,6 +605,7 @@ export interface ProfileColumnItem {
   cardinality_ratio: number;
   is_constant: boolean;
   is_potential_id: boolean;
+  pii_finding?: PiiFinding | null;
   numeric_stats: ProfileNumericStats | null;
   categorical_stats: { top_values: ProfileCategoricalValue[]; other_count: number } | null;
   datetime_stats: { min_date: string | null; max_date: string | null; span_days: number | null } | null;
@@ -612,6 +624,7 @@ export interface DatasetProfilePayload {
     constant_columns: string[];
     potential_id_columns: string[];
     high_missing_columns: string[];
+    pii_findings?: PiiFinding[];
   };
   columns: ProfileColumnItem[];
 }
@@ -838,6 +851,7 @@ export type PreprocessingConfig = {
   variance_threshold: number | null;
   test_size: number;
   random_seed: number;
+  pii_actions?: Record<string, PiiAction>;
 };
 
 export type PreprocessingConfigRecord = {

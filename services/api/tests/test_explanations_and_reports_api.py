@@ -939,3 +939,99 @@ def test_report_with_include_ai_summary_false_skips_llm_call() -> None:
     assert resp.status_code == 201
     assert calls == 0
     assert resp.json()["sections_json"]["ai_assisted_used"] is False
+
+
+def test_ai_explanations_and_reports_redact_raw_pii_values() -> None:
+    """Verify profile, EDA, Groq payload, and PDF report redact flagged raw PII values."""
+    captured_prompts: list[str] = []
+    secret_email = "leaky.alice@secretcorp.com"
+    secret_ssn = "123-45-6789"
+
+    def capture_groq(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        for msg in body.get("messages", []):
+            if msg.get("role") == "user":
+                captured_prompts.append(str(msg.get("content", "")))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {
+                                    "narrative": "Grounded summary acknowledging PII protection.",
+                                    "key_points": ["Two columns flagged for PII redaction."],
+                                    "caveats": ["Raw PII values were omitted."],
+                                }
+                            ),
+                        }
+                    }
+                ]
+            },
+        )
+
+    client, headers_a, _ = _build_client(
+        groq_api_key="test-key",
+        groq_transport=httpx.MockTransport(capture_groq),
+    )
+    project_id = str(
+        client.post("/api/v1/projects", headers=headers_a, json={"name": "PII Redact P"}).json()[
+            "id"
+        ]
+    )
+    rows = ["email,ssn,spend,churn"]
+    for i in range(20):
+        email_val = secret_email if i < 12 else "bob@secretcorp.com"
+        label = "yes" if i % 2 else "no"
+        rows.append(f"{email_val},{secret_ssn},{100 + i},{label}")
+    raw_csv = ("\n".join(rows) + "\n").encode("utf-8")
+    dataset_id = str(
+        client.post(
+            f"/api/v1/projects/{project_id}/datasets",
+            headers=headers_a,
+            files={"file": ("pii_leak_test.csv", raw_csv, "text/csv")},
+        ).json()["id"]
+    )
+
+    assert (
+        client.post(f"/api/v1/datasets/{dataset_id}/profile", headers=headers_a).status_code == 202
+    )
+    assert client.post(f"/api/v1/datasets/{dataset_id}/eda", headers=headers_a).status_code == 202
+
+    profile_res = client.get(f"/api/v1/datasets/{dataset_id}/profile", headers=headers_a)
+    assert profile_res.status_code == 200
+    assert secret_email not in profile_res.text
+    assert secret_ssn not in profile_res.text
+
+    explain_res = client.post(
+        f"/api/v1/datasets/{dataset_id}/explanations",
+        headers=headers_a,
+        json={"scope": "dataset_overview"},
+    )
+    assert explain_res.status_code == 200
+    assert len(captured_prompts) == 1
+    assert secret_email not in captured_prompts[0]
+    assert secret_ssn not in captured_prompts[0]
+    assert "[REDACTED_PII]" in captured_prompts[0]
+
+    report_res = client.post(
+        f"/api/v1/projects/{project_id}/reports",
+        headers=headers_a,
+        json={
+            "dataset_id": dataset_id,
+            "report_type": "profile_eda",
+            "include_ai_summary": True,
+        },
+    )
+    assert report_res.status_code == 201
+    report_id = report_res.json()["id"]
+    dl = client.get(f"/api/v1/reports/{report_id}/download", headers=headers_a)
+    assert dl.status_code == 200
+    extracted = "\n".join(
+        m.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\")
+        for m in re.findall(r"\(((?:\\.|[^\\()])*)\) Tj", dl.content.decode("latin-1"))
+    )
+    assert secret_email not in extracted
+    assert secret_ssn not in extracted

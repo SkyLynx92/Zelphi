@@ -10,6 +10,7 @@ import httpx
 from fastapi import Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from ml.privacy import redact_pii_from_grounded_summary
 from services.api.app.config import Settings, get_settings
 from services.api.app.http_client import request_with_retry
 
@@ -444,13 +445,14 @@ class DisabledExplanationService:
 
 
 def _sanitize_grounded_summary_for_llm(grounded_summary: dict[str, Any]) -> dict[str, Any]:
-    """Ensure large forecast timeline arrays are stripped before sending JSON to external LLMs."""
-    exp = grounded_summary.get("experiment")
+    """Redact PII tokens and strip large forecast timeline arrays before sending JSON to LLMs."""
+    redacted = redact_pii_from_grounded_summary(grounded_summary)
+    exp = redacted.get("experiment")
     if not isinstance(exp, dict):
-        return grounded_summary
+        return redacted
     raw_forecast = exp.get("forecast")
     if not isinstance(raw_forecast, dict):
-        return grounded_summary
+        return redacted
 
     compact_forecast = {
         "time_column": raw_forecast.get("time_column"),
@@ -462,7 +464,7 @@ def _sanitize_grounded_summary_for_llm(grounded_summary: dict[str, Any]) -> dict
         "naive_baseline": raw_forecast.get("naive_baseline"),
     }
     return {
-        **grounded_summary,
+        **redacted,
         "experiment": {**exp, "forecast": compact_forecast},
     }
 

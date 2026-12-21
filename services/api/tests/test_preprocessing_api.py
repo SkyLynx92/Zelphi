@@ -384,3 +384,69 @@ def test_export_cleaned_csv_get_and_post_security_and_content() -> None:
         post_export.headers["content-disposition"] == 'attachment; filename="clean_me_cleaned.csv"'
     )
     assert post_export.text == get_export.text
+
+
+def test_pii_actions_validation_preview_save_and_cleaned_csv_export() -> None:
+    """Verify pii_actions target rejection (422) and drop/mask/hash guardrails in CSV export."""
+    client, headers_a, _, _ = _build_test_client()
+    proj = client.post("/api/v1/projects", headers=headers_a, json={"name": "PII Prep Project"})
+    assert proj.status_code == 201
+    proj_id = proj.json()["id"]
+
+    rows = ["email,phone,ssn,age,target"]
+    for i in range(12):
+        rows.append(
+            f"person{i}@acme.org,+1-415-555-{1000 + i:04d},123-45-{6780 + i:04d},{25 + i},{i % 2}"
+        )
+    raw_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("pii_customers.csv", raw_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    ds_id = ds_resp.json()["id"]
+
+    # Targeting target_column in pii_actions returns 422
+    bad_target_pii = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing/preview",
+        headers=headers_a,
+        json={"config": {"target_column": "target", "pii_actions": {"target": "drop"}}},
+    )
+    assert bad_target_pii.status_code == 422
+
+    cfg = {
+        "target_column": "target",
+        "pii_actions": {"email": "mask", "phone": "hash", "ssn": "drop"},
+    }
+    preview_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing/preview",
+        headers=headers_a,
+        json={"config": cfg, "preview_limit": 10},
+    )
+    assert preview_resp.status_code == 200
+    assert "ssn" not in preview_resp.json()["summary"]["categorical_features"]
+    assert any("PII guardrails" in step for step in preview_resp.json()["pipeline_steps"])
+
+    save_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing",
+        headers=headers_a,
+        json={"name": "PII Guarded Config", "config": cfg},
+    )
+    assert save_resp.status_code == 201
+    cfg_id = save_resp.json()["id"]
+    assert save_resp.json()["config_json"]["pii_actions"] == cfg["pii_actions"]
+
+    export_resp = client.get(
+        f"/api/v1/datasets/{ds_id}/preprocessing/{cfg_id}/export-csv",
+        headers=headers_a,
+    )
+    assert export_resp.status_code == 200
+    csv_text = export_resp.text
+    assert "person0@acme.org" not in csv_text
+    assert "415-555-1000" not in csv_text
+    assert "123-45-6780" not in csv_text
+    assert "ssn" not in csv_text.splitlines()[0]
+    assert "p***@acme.org" in csv_text
+    assert "pii_hash_" in csv_text

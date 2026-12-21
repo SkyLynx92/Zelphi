@@ -7,6 +7,13 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Literal
 
+from ml.privacy import (
+    REDACTED_PII_TOKEN,
+    collect_pii_columns_from_summary,
+    redact_pii_from_grounded_summary,
+    redact_pii_text,
+)
+
 _MAX_SUMMARY_COLUMNS = 20
 _MAX_CORRELATION_PAIRS = 10
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -100,6 +107,7 @@ def _compact_profile_summary(
             "cardinality_ratio": col.get("cardinality_ratio"),
             "is_constant": col.get("is_constant"),
             "is_potential_id": col.get("is_potential_id"),
+            "pii_finding": col.get("pii_finding"),
         }
         num_stats = col.get("numeric_stats")
         if isinstance(num_stats, dict):
@@ -128,6 +136,8 @@ def _compact_profile_summary(
         if len(selected_columns) >= _MAX_SUMMARY_COLUMNS:
             break
 
+    pii_findings = _as_list(summary.get("pii_findings"))[:20]
+
     return {
         "row_count": summary.get("row_count"),
         "column_count": summary.get("column_count"),
@@ -139,6 +149,8 @@ def _compact_profile_summary(
         "constant_columns": _as_list(summary.get("constant_columns"))[:15],
         "potential_id_columns": _as_list(summary.get("potential_id_columns"))[:15],
         "high_missing_columns": _as_list(summary.get("high_missing_columns"))[:15],
+        "pii_findings": pii_findings,
+        "pii_columns_detected": len(pii_findings),
         "columns": selected_columns,
         "truncated_column_count": max(0, len(raw_columns) - len(selected_columns)),
     }
@@ -387,7 +399,7 @@ def build_grounded_summary(
     if experiment is not None:
         summary["experiment"] = _compact_experiment_summary(experiment)
 
-    return summary
+    return redact_pii_from_grounded_summary(summary)
 
 
 def build_deterministic_report_payload(
@@ -408,6 +420,15 @@ def build_deterministic_report_payload(
     """Build the canonical deterministic report payload matching stored backend outputs."""
     timestamp = (generated_at or datetime.now(UTC)).isoformat()
     versions = package_versions or collect_package_versions()
+    redacted_sections = redact_pii_from_grounded_summary(
+        {
+            "profile": _compact_profile_summary(profile) if profile is not None else None,
+            "eda": _compact_eda_summary(eda) if eda is not None else None,
+            "experiment": (
+                _compact_experiment_summary(experiment) if experiment is not None else None
+            ),
+        }
+    )
 
     payload: dict[str, Any] = {
         "report_id": report_id,
@@ -429,9 +450,9 @@ def build_deterministic_report_payload(
         },
         "package_versions": versions,
         "executive_summary": executive_summary,
-        "profile": _compact_profile_summary(profile) if profile is not None else None,
-        "eda": _compact_eda_summary(eda) if eda is not None else None,
-        "experiment": _compact_experiment_summary(experiment) if experiment is not None else None,
+        "profile": redacted_sections.get("profile"),
+        "eda": redacted_sections.get("eda"),
+        "experiment": redacted_sections.get("experiment"),
     }
     return payload
 
@@ -546,20 +567,30 @@ def export_analysis_to_csv(
                 ]
             )
 
+        pii_cols = collect_pii_columns_from_summary({"profile": profile, "eda": eda})
         cats = _as_list(eda.get("categorical_bars"))
         for cat in cats:
             if not isinstance(cat, dict):
                 continue
+            col_name = str(cat.get("column", ""))
             bars = _as_list(cat.get("bars"))
             for bar in bars:
                 if not isinstance(bar, dict):
                     continue
+                raw_cat = bar.get("category")
+                safe_cat = (
+                    REDACTED_PII_TOKEN
+                    if col_name in pii_cols
+                    else redact_pii_text(str(raw_cat))
+                    if raw_cat is not None
+                    else raw_cat
+                )
                 writer.writerow(
                     [
                         "eda_category",
                         _safe_csv_cell(dataset_name),
-                        _safe_csv_cell(cat.get("column")),
-                        _safe_csv_cell(bar.get("category")),
+                        _safe_csv_cell(col_name),
+                        _safe_csv_cell(safe_cat),
                         _safe_csv_cell(bar.get("count")),
                         _safe_csv_cell(bar.get("pct")),
                         _safe_csv_cell(f"unique_count={cat.get('unique_count')}"),

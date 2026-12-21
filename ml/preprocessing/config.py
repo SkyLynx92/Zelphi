@@ -10,6 +10,7 @@ CategoricalImputationStrategy = Literal["most_frequent", "constant", "none"]
 NumericScalingStrategy = Literal["standard", "minmax", "robust", "none"]
 CategoricalEncodingStrategy = Literal["onehot", "ordinal", "none"]
 OutlierMethod = Literal["none", "iqr_clip", "iqr_drop_train"]
+PiiAction = Literal["drop", "mask", "hash"]
 
 
 def _dedupe_columns(values: list[str]) -> list[str]:
@@ -43,6 +44,18 @@ class PreprocessingConfig(BaseModel):
     variance_threshold: float | None = Field(default=None, ge=0.0)
     test_size: float = Field(default=0.2, ge=0.05, le=0.5)
     random_seed: int = Field(default=42, ge=0, le=2_147_483_647)
+    pii_actions: dict[str, PiiAction] = Field(default_factory=dict)
+
+    @field_validator("pii_actions")
+    @classmethod
+    def normalize_pii_actions(cls, value: dict[str, PiiAction]) -> dict[str, PiiAction]:
+        """Trim column keys in pii_actions and omit blank entries."""
+        cleaned: dict[str, PiiAction] = {}
+        for raw_key, action in value.items():
+            key = raw_key.strip()
+            if key:
+                cleaned[key] = action
+        return cleaned
 
     @field_validator("target_column")
     @classmethod
@@ -82,6 +95,8 @@ class PreprocessingConfig(BaseModel):
                 raise ValueError("Target column cannot also be included in drop_columns.")
             if self.selected_features is not None and self.target_column in self.selected_features:
                 raise ValueError("Target column should not be included in selected_features.")
+            if self.target_column in self.pii_actions:
+                raise ValueError("Target column cannot have a PII action configured.")
         elif self.missing_row_policy == "drop_target_only":
             raise ValueError(
                 "missing_row_policy='drop_target_only' requires a target_column to be set."

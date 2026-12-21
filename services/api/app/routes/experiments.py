@@ -14,7 +14,8 @@ from sklearn.pipeline import Pipeline
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
 from ml.drift import DriftValidationError, compute_batch_drift
 from ml.forecasting import augment_forecast_dataframe
-from ml.preprocessing.config import PreprocessingConfig
+from ml.preprocessing.config import PiiAction, PreprocessingConfig
+from ml.privacy import apply_pii_actions, apply_pii_actions_to_mapping
 from ml.training.config import TaskType, TrainingConfig
 from ml.training.inference import (
     InferenceValidationError,
@@ -446,6 +447,11 @@ def _sanitize_predictions_filename(raw_label: str) -> str:
     return f"{safe_stem}_predictions.csv"
 
 
+def _get_transform_pii_actions(experiment: ExperimentResponse) -> dict[str, PiiAction]:
+    raw_actions = experiment.config_json.preprocessing.pii_actions
+    return {col: act for col, act in raw_actions.items() if act in ("mask", "hash")}
+
+
 def _load_owned_experiment_pipeline(
     user: AuthenticatedUser,
     experiment_id: UUID,
@@ -556,8 +562,14 @@ def predict_with_experiment(
     experiment, pipeline = _load_owned_experiment_pipeline(
         user, experiment_id, experiment_repo, artifact_storage
     )
+    transform_actions = _get_transform_pii_actions(experiment)
+    inputs_for_predict = (
+        apply_pii_actions_to_mapping(payload.inputs, transform_actions)
+        if transform_actions
+        else payload.inputs
+    )
     try:
-        result = run_single_prediction(pipeline, experiment.task_type, payload.inputs)
+        result = run_single_prediction(pipeline, experiment.task_type, inputs_for_predict)
     except InferenceValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -618,7 +630,10 @@ async def predict_batch_with_experiment(
     finally:
         raw_bytes = b""
 
+    transform_actions = _get_transform_pii_actions(experiment)
     try:
+        if transform_actions:
+            df = apply_pii_actions(df, transform_actions, include_drop=False)
         if experiment.config_json.split_strategy == "chronological":
             num_feats, cat_feats = extract_feature_groups(pipeline)
             df = augment_forecast_dataframe(
@@ -710,8 +725,11 @@ async def analyze_experiment_batch_drift(
         finally:
             raw_bytes = None
 
+        transform_actions = _get_transform_pii_actions(experiment)
         try:
             numeric_features, categorical_features = extract_feature_groups(pipeline)
+            if transform_actions:
+                df = apply_pii_actions(df, transform_actions, include_drop=False)
             if experiment.config_json.split_strategy == "chronological":
                 df = augment_forecast_dataframe(
                     df,
@@ -762,6 +780,8 @@ async def analyze_experiment_batch_drift(
         finally:
             baseline_bytes = None
 
+        if transform_actions:
+            baseline_df = apply_pii_actions(baseline_df, transform_actions, include_drop=False)
         if experiment.config_json.split_strategy == "chronological":
             baseline_df = augment_forecast_dataframe(
                 baseline_df,

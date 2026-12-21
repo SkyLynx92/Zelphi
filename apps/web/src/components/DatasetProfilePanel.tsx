@@ -29,12 +29,18 @@ function formatNumber(val: number | null | undefined, digits = 2): string {
   return val.toLocaleString(undefined, { maximumFractionDigits: digits });
 }
 
+function formatPiiTypeLabel(piiType: string): string {
+  return piiType.replaceAll("_", " ");
+}
+
 export function DatasetProfilePanel({
   datasetId,
   accessToken,
+  onConfigurePii,
 }: {
   datasetId: string;
   accessToken: string;
+  onConfigurePii?: () => void;
 }) {
   const [result, setResult] = useState<DatasetProfileResult | null>(null);
   const [activeJob, setActiveJob] = useState<AnalysisJob | null>(null);
@@ -230,6 +236,76 @@ export function DatasetProfilePanel({
             </div>
           </dl>
 
+          {(result.profile.summary.pii_findings ?? []).length > 0 ? (() => {
+            const piiFindings = result.profile.summary.pii_findings ?? [];
+            const hasElevatedPii = piiFindings.some(
+              (f) => f.confidence === "high" || f.confidence === "medium",
+            );
+            return (
+              <div
+                role="region"
+                aria-label="Privacy and PII scan"
+                className={`space-y-3 rounded-xl border p-4 text-xs ${
+                  hasElevatedPii
+                    ? "border-rose-200 bg-rose-50/70 text-rose-950 dark:border-rose-800/80 dark:bg-rose-950/40 dark:text-rose-200"
+                    : "border-amber-200 bg-amber-50/80 text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="font-semibold">
+                      Privacy &amp; PII Scan ({piiFindings.length} flagged column
+                      {piiFindings.length === 1 ? "" : "s"})
+                    </p>
+                    <p className="mt-0.5 text-[11px] opacity-85">
+                      Sample-based detection (raw matched PII values are masked or omitted). Choose
+                      Drop, Mask, or Hash before training or exporting CSVs.
+                    </p>
+                  </div>
+                  {onConfigurePii ? (
+                    <button
+                      type="button"
+                      onClick={onConfigurePii}
+                      className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004F2E] dark:bg-[#006239] dark:hover:bg-[#007746]"
+                    >
+                      Configure PII Guardrails →
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {piiFindings.map((finding) => (
+                    <div
+                      key={finding.column}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 text-[#1F1E1B] dark:border-[#2A2A2A] dark:bg-[#171717] dark:text-[#EDEDED]"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-semibold">{finding.column}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            finding.confidence === "high"
+                              ? "bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-200"
+                              : finding.confidence === "medium"
+                                ? "bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-200"
+                                : "bg-[#F0ECE3] text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]"
+                          }`}
+                        >
+                          {formatPiiTypeLabel(finding.pii_type)} · {finding.confidence}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                        {finding.pii_type === "name_hint"
+                          ? "column-name hint"
+                          : `${Math.round(finding.match_ratio * 100)}% match`}{" "}
+                        · rec: <strong className="uppercase">{finding.recommended_action}</strong>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })() : null}
+
           {result.profile.summary.constant_columns.length > 0 ||
           result.profile.summary.potential_id_columns.length > 0 ||
           result.profile.summary.high_missing_columns.length > 0 ? (
@@ -266,6 +342,11 @@ export function DatasetProfilePanel({
                   <tr key={col.name} className="hover:bg-[#F0ECE3] dark:hover:bg-[#1F1F1F]">
                     <td className="px-4 py-3 font-medium text-[#1F1E1B] dark:text-[#EDEDED]">
                       <div>{col.name}</div>
+                      {col.pii_finding ? (
+                        <span className="mr-1 mt-1 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-800 dark:bg-rose-950/70 dark:text-rose-200">
+                          PII: {formatPiiTypeLabel(col.pii_finding.pii_type)}
+                        </span>
+                      ) : null}
                       {col.is_constant ? (
                         <span className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
                           constant

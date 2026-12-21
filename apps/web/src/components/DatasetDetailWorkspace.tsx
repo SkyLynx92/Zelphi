@@ -483,7 +483,11 @@ export function DatasetDetailWorkspace({ datasetId }: { datasetId: string }) {
               </div>
             </section>
           ) : activeTab === "profile" ? (
-            <DatasetProfilePanel datasetId={datasetId} accessToken={accessToken} />
+            <DatasetProfilePanel
+              datasetId={datasetId}
+              accessToken={accessToken}
+              onConfigurePii={() => setActiveTab("preprocessing")}
+            />
           ) : activeTab === "eda" ? (
             <DatasetEdaPanel datasetId={datasetId} accessToken={accessToken} />
           ) : activeTab === "preprocessing" ? (

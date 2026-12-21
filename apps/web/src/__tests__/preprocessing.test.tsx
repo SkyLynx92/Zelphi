@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DatasetPreprocessingPanel } from "@/components/DatasetPreprocessingPanel";
@@ -44,6 +44,12 @@ describe("DatasetPreprocessingPanel", () => {
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
           status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Not profiled" }), {
+          status: 404,
           headers: { "Content-Type": "application/json" },
         }),
       )
@@ -147,6 +153,12 @@ describe("DatasetPreprocessingPanel", () => {
         }),
       )
       .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Not profiled" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
         new Response(JSON.stringify(savedRecord), {
           status: 201,
           headers: { "Content-Type": "application/json" },
@@ -244,6 +256,12 @@ describe("DatasetPreprocessingPanel", () => {
         }),
       )
       .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Not profiled" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
         new Response("age,city,target\n25,NYC,1\n", {
           status: 200,
           headers: {
@@ -281,7 +299,7 @@ describe("DatasetPreprocessingPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download Cleaned CSV" }));
     await screen.findByText('Exported cleaned CSV "customers_cleaned.csv".');
     expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
+      3,
       expect.stringContaining("/api/v1/datasets/ds-1/preprocessing/export-csv"),
       expect.objectContaining({ method: "POST" }),
     );
@@ -292,7 +310,7 @@ describe("DatasetPreprocessingPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
     await screen.findByText('Exported cleaned CSV "saved_cleaned.csv" using "Export Pipeline".');
     expect(fetchMock).toHaveBeenNthCalledWith(
-      3,
+      4,
       expect.stringContaining("/api/v1/datasets/ds-1/preprocessing/cfg-export-1/export-csv"),
       expect.objectContaining({ method: "GET" }),
     );
@@ -301,5 +319,154 @@ describe("DatasetPreprocessingPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
     await screen.findByRole("alert");
     expect(screen.getByRole("alert")).toHaveTextContent("Export rate limit reached.");
+  });
+
+  it("renders segmented Keep/Drop/Mask/Hash PII controls and applies recommended actions", async () => {
+    const piiColumns: ColumnSchemaItem[] = [
+      {
+        name: "email",
+        safe_name: "email",
+        index: 0,
+        inferred_type: "categorical",
+        override_type: null,
+        effective_type: "categorical",
+        null_count: 0,
+      },
+      {
+        name: "ssn",
+        safe_name: "ssn",
+        index: 1,
+        inferred_type: "categorical",
+        override_type: null,
+        effective_type: "categorical",
+        null_count: 0,
+      },
+      ...SAMPLE_COLUMNS,
+    ];
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            dataset_id: "ds-1",
+            job_id: "job-pii",
+            computed_at: "2026-12-21T08:00:00Z",
+            profile: {
+              summary: {
+                row_count: 10,
+                column_count: 5,
+                duplicate_row_count: 0,
+                duplicate_row_pct: 0,
+                total_missing_cells: 0,
+                total_missing_pct: 0,
+                memory_estimate_bytes: 512,
+                iqr_multiplier: 1.5,
+                constant_columns: [],
+                potential_id_columns: [],
+                high_missing_columns: [],
+                pii_findings: [
+                  {
+                    column: "email",
+                    pii_type: "email",
+                    confidence: "high",
+                    match_ratio: 1.0,
+                    sample_count: 10,
+                    recommended_action: "mask",
+                  },
+                  {
+                    column: "ssn",
+                    pii_type: "ssn_or_gov_id_like",
+                    confidence: "high",
+                    match_ratio: 0.9,
+                    sample_count: 10,
+                    recommended_action: "drop",
+                  },
+                ],
+              },
+              columns: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            dataset_id: "ds-1",
+            summary: {
+              rows_before: 10,
+              rows_after_cleaning: 10,
+              duplicates_removed: 0,
+              missing_rows_removed: 0,
+              train_rows: 8,
+              test_rows: 2,
+              train_outliers_removed: 0,
+              input_feature_count: 3,
+              output_feature_count: 3,
+              numeric_features: ["age"],
+              categorical_features: ["email", "city"],
+              target_column: "target",
+              random_seed: 42,
+              test_size: 0.2,
+              fitted_on_train_only: true,
+            },
+            outlier_summary: [],
+            output_columns: ["age", "email_hashed", "city_LA"],
+            train_preview_rows: [{ age: 0, email_hashed: 1, city_LA: 1 }],
+            test_preview_rows: [{ age: 1, email_hashed: 0, city_LA: 1 }],
+            warnings: [],
+            pipeline_steps: ["PII guardrails (2 cols): email=hash, ssn=drop"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(
+      <DatasetPreprocessingPanel
+        datasetId="ds-1"
+        accessToken="token-user-a"
+        columns={piiColumns}
+      />,
+    );
+
+    const emailGroup = await screen.findByRole("group", { name: "PII action for email" });
+    expect(within(emailGroup).getByRole("button", { name: "keep" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply Recommended Actions" }));
+    expect(within(emailGroup).getByRole("button", { name: "mask" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    const ssnGroup = screen.getByRole("group", { name: "PII action for ssn" });
+    expect(within(ssnGroup).getByRole("button", { name: "drop" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(within(emailGroup).getByRole("button", { name: "hash" }));
+    expect(within(emailGroup).getByRole("button", { name: "hash" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview Pipeline" }));
+    await screen.findByText(/PII guardrails \(2 cols\): email=hash, ssn=drop/);
+
+    const previewCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith("/preprocessing/preview"),
+    );
+    expect(previewCall).toBeDefined();
+    const sentBody = JSON.parse(String(previewCall![1]?.body));
+    expect(sentBody.config.pii_actions).toEqual({ email: "hash", ssn: "drop" });
   });
 });

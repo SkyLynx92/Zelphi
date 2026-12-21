@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from ml.datasets.io import infer_schema
+from ml.privacy import mask_pii_value, scan_dataframe_pii
 
 
 def _safe_float(value: Any, *, digits: int = 6) -> float | None:
@@ -121,6 +122,35 @@ def _categorical_column_profile(series: pd.Series, *, top_k: int) -> dict[str, A
     return {"top_values": top_values, "other_count": other_count}
 
 
+def _mask_categorical_top_values(
+    cat_profile: dict[str, Any],
+    *,
+    pii_type: str,
+    total_non_null: int,
+) -> dict[str, Any]:
+    raw_top = cat_profile.get("top_values")
+    if not isinstance(raw_top, list) or not raw_top:
+        return cat_profile
+    aggregated: dict[str, int] = {}
+    for entry in raw_top:
+        if not isinstance(entry, dict):
+            continue
+        masked_label = str(mask_pii_value(entry.get("value"), pii_type))
+        cnt = int(entry.get("count") or 0)
+        aggregated[masked_label] = aggregated.get(masked_label, 0) + cnt
+    merged = [
+        {
+            "value": label,
+            "count": cnt,
+            "pct": round((float(cnt) / float(total_non_null)) * 100.0, 2)
+            if total_non_null > 0
+            else 0.0,
+        }
+        for label, cnt in sorted(aggregated.items(), key=lambda item: item[1], reverse=True)
+    ]
+    return {"top_values": merged, "other_count": int(cat_profile.get("other_count") or 0)}
+
+
 def _datetime_column_profile(series: pd.Series) -> dict[str, Any]:
     parsed = pd.to_datetime(series, errors="coerce", format="mixed").dropna()
     if parsed.empty:
@@ -167,6 +197,11 @@ def compute_dataset_profile(
     high_missing_columns: list[str] = []
     total_missing_cells = 0
 
+    pii_findings = scan_dataframe_pii(df, schema_info=schema_columns)
+    pii_by_col: dict[str, dict[str, Any]] = {
+        str(item["column"]): item for item in pii_findings if "column" in item
+    }
+
     for idx, inferred_col in enumerate(inferred["columns"]):
         col_name = str(inferred_col["name"])
         override_meta = type_by_name.get(col_name, {})
@@ -199,6 +234,7 @@ def compute_dataset_profile(
         if missing_pct >= 50.0:
             high_missing_columns.append(col_name)
 
+        col_pii = pii_by_col.get(col_name)
         col_entry: dict[str, Any] = {
             "name": col_name,
             "safe_name": safe_name,
@@ -210,6 +246,7 @@ def compute_dataset_profile(
             "cardinality_ratio": cardinality_ratio,
             "is_constant": is_constant,
             "is_potential_id": is_potential_id,
+            "pii_finding": col_pii,
             "numeric_stats": None,
             "categorical_stats": None,
             "datetime_stats": None,
@@ -224,7 +261,14 @@ def compute_dataset_profile(
         elif effective_type == "datetime":
             col_entry["datetime_stats"] = _datetime_column_profile(series)
         else:
-            col_entry["categorical_stats"] = _categorical_column_profile(series, top_k=top_k)
+            cat_stats = _categorical_column_profile(series, top_k=top_k)
+            if col_pii is not None and col_pii.get("pii_type") != "name_hint":
+                cat_stats = _mask_categorical_top_values(
+                    cat_stats,
+                    pii_type=str(col_pii["pii_type"]),
+                    total_non_null=non_null_count,
+                )
+            col_entry["categorical_stats"] = cat_stats
 
         column_profiles.append(col_entry)
 
@@ -247,6 +291,7 @@ def compute_dataset_profile(
             "constant_columns": constant_columns,
             "potential_id_columns": potential_id_columns,
             "high_missing_columns": high_missing_columns,
+            "pii_findings": pii_findings,
         },
         "columns": column_profiles,
     }
