@@ -898,7 +898,7 @@ def _select_fairness_eval_indices(
     slice_col: str,
     num_bins: int,
     evaluation_scope: str,
-) -> tuple[pd.Index[Any], str, str, list[str]]:
+) -> tuple[pd.Index, str, str, list[str]]:
     route_warnings: list[str] = []
     if evaluation_scope == "full_dataset":
         return (
@@ -912,7 +912,7 @@ def _select_fairness_eval_indices(
         )
 
     is_chrono = experiment.config_json.split_strategy == "chronological"
-    candidate_idx: pd.Index[Any] | None = None
+    candidate_idx: pd.Index | None = None
     fallback_reason: str | None = None
 
     metrics_dict = experiment.metrics_json if isinstance(experiment.metrics_json, dict) else {}
