@@ -59,7 +59,7 @@ describe("Zelphi shell", () => {
     expect(nav).not.toHaveTextContent("M5");
     expect(nav).toHaveTextContent("Workspace");
     expect(nav).toHaveTextContent("Modeling");
-    expect(screen.getByText("v1.2.0")).toBeInTheDocument();
+    expect(screen.getByText("v1.3.0")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/overview");
     expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("href", "/projects");
     expect(screen.getByRole("link", { name: "Datasets" })).toHaveAttribute("href", "/datasets");
@@ -366,7 +366,7 @@ describe("Zelphi shell", () => {
           JSON.stringify({
             status: "ok",
             service: "Zelphi API",
-            version: "1.2.0",
+            version: "1.3.0",
             environment: "production",
             timestamp: "2026-12-13T10:00:00Z",
           }),

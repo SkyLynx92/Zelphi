@@ -25,14 +25,14 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "PROFILING & EDA",
     title: "Profiling & Grounded AI EDA",
     shortSummary:
-      "Automated distributions, correlations, and AI summaries grounded strictly in computed stats.",
-    headline: "Inspect every column and pattern before writing a line of modeling code.",
+      "Automated distributions, correlations, PII auto-detection, and grounded AI summaries.",
+    headline: "Inspect every column, pattern, and privacy risk before writing modeling code.",
     description:
-      "Upload CSV or Excel datasets into private storage for automatic schema inference, quantile profiling, correlation heatmaps, and grounded AI interpretations built exclusively from aggregate summaries.",
+      "Upload CSV or Excel datasets into private storage for automatic schema inference, quantile profiling, correlation heatmaps, Privacy & PII auto-detection, and grounded AI interpretations built exclusively from redacted aggregate summaries.",
     highlights: [
       "Automatic numeric, categorical, boolean, and datetime schema detection with instant paged previews.",
-      "Interactive histograms, category bar charts, Pearson/Spearman correlation matrices, and time trends.",
-      "AI-assisted EDA and dataset overviews that explain anomalies and skewness from computed statistics alone.",
+      "Interactive histograms, category bar charts, Pearson correlation matrices, and time trends.",
+      "Privacy & PII Auto-Detection flags email, phone, IP, SSN, and Luhn card columns with masked profile previews.",
     ],
     previewType: "eda",
   },
@@ -42,12 +42,12 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "PREPROCESSING",
     title: "Leak-Free Preprocessing & Cleaned CSV",
     shortSummary:
-      "Reusable deduplication, imputation, IQR clipping, and on-demand Cleaned CSV export.",
-    headline: "Clean raw tabular files once, export immediately, and reuse safely in training.",
+      "Reusable deduplication, imputation, PII guardrails (Drop/Mask/Hash), and Cleaned CSV export.",
+    headline: "Clean raw tabular files once, enforce PII guardrails, and reuse safely in training.",
     description:
-      "Define repeatable preprocessing configurations—column drops, missing-row policies, median/mode/constant imputation, IQR outlier handling, and feature selection—then stream cleaned CSV exports on demand.",
+      "Define repeatable preprocessing configurations—column drops, missing-row policies, imputation, IQR outlier handling, and per-column PII guardrails (Drop, Mask, or SHA-256 Hash)—then stream human-readable Cleaned CSV exports on demand.",
     highlights: [
-      "Save named preprocessing recipes scoped cleanly to each dataset and versioned alongside experiments.",
+      "Save named preprocessing recipes scoped per dataset and replay PII Mask/Hash guardrails automatically at inference.",
       "Stream human-readable Cleaned CSV files directly from raw storage without expanding sparse dummy columns.",
       "Preserve numeric, categorical, datetime, and target columns cleanly during export.",
     ],
@@ -59,14 +59,14 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "SUPERVISED ML",
     title: "Model Lab & K-Fold Cross-Validation",
     shortSummary:
-      "Benchmark 8 bounded estimators with held-out splits and optional 3- or 5-fold cross-validation.",
-    headline: "Compare classification and regression pipelines with honest validation metrics.",
+      "Benchmark 8 estimators with K-Fold CV, chronological forecasting, and deep diagnostics.",
+    headline: "Compare tabular and time-series pipelines with honest validation and deep diagnostics.",
     description:
-      "Select a target column, pick from 8 bounded scikit-learn estimators, optionally enable 3-Fold or 5-Fold CV, and inspect held-out metrics, confusion matrices, residual plots, and CV variance side by side.",
+      "Train bounded classification, regression, or leak-free chronological forecasting pipelines with optional 3-/5-Fold CV or TimeSeriesSplit, inspect binary threshold/cost-matrix optimization, calibration curves, and top held-out errors, and compare experiment deltas side by side.",
     highlights: [
-      "Classification suite: Logistic Regression, Random Forest, Extra Trees, HistGradientBoosting, and SGD Classifier.",
-      "Regression suite: Ridge, Random Forest, Extra Trees, HistGradientBoosting, and ElasticNet Regression.",
-      "Cross-project Experiments Hub lets you filter, sort, and compare metrics across training runs.",
+      "Leak-Free Time-Series & Chronological Forecasting builds calendar encodings, causal lags, Naive skill, and 95% horizon intervals.",
+      "Deep Diagnostics surface binary threshold/cost-matrix optimization, probability calibration, top held-out errors, and experiment diff deltas.",
+      "Cross-project Experiments Hub filters, sorts, and compares metrics across tabular and forecasting runs.",
     ],
     previewType: "model-lab",
   },
@@ -93,12 +93,12 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "INFERENCE",
     title: "Live Inference Playground",
     shortSummary:
-      "Score single records or 5,000-row CSV batches with automatic Data & Prediction Drift checks.",
-    headline: "Test any trained pipeline live and monitor batch inputs for distribution drift.",
+      "Interactive What-If & Counterfactual Lab, batch CSV scoring, and Data & Prediction Drift checks.",
+    headline: "Test live predictions, explore sensitivity & counterfactuals, and monitor batch drift.",
     description:
-      "Pick any succeeded experiment to auto-generate typed input forms from the saved pipeline, inspect local prediction drivers, or score up to 5,000 CSV rows paired with automatic Baseline vs. Batch drift checks.",
+      "Pick any succeeded experiment to auto-generate typed forms for Single-Row inference and Interactive What-If Sensitivity & Counterfactual exploration, or score up to 5,000 CSV rows paired with automatic Baseline vs. Batch drift checks.",
     highlights: [
-      "Single-Row mode builds numeric and dropdown inputs directly from saved imputer defaults and encoder categories.",
+      "Single-Row mode and What-If Sensitivity / Counterfactual Lab explore prediction shifts against saved pipeline defaults.",
       "Batch CSV mode scores up to 5,000 rows, previews the first 20 rows in-app, and exports full predictions.",
       "Sequential Data & Prediction Drift Observability computes PSI, asymptotic KS-tests, unseen categories, and Baseline vs. Batch charts.",
     ],
@@ -110,14 +110,14 @@ export const LANDING_FEATURES: LandingFeature[] = [
     category: "EXPLAINABILITY",
     title: "Explainability & Printable PDF Reports",
     shortSummary:
-      "Surface top feature importances and compile PDF reports with style presets and custom prompts.",
-    headline: "Turn experiments into transparent, tailored PDF reports and exports.",
+      "Audit subgroup fairness (4/5 rule), feature importances, and PII-redacted PDF reports.",
+    headline: "Turn experiments into fair, privacy-safe insights and tailored PDF reports.",
     description:
-      "Inspect global Top Feature Importances across estimators, guide grounded AI PDF summaries with style presets or custom instructions, and download deterministic multi-section PDF, CSV, and JSON artifacts.",
+      "Audit subgroup fairness (Disparate Impact 4/5 rule, Demographic Parity, Equal Opportunity) even across dropped sensitive columns, inspect global feature importances, and generate PII-redacted styled PDF reports.",
     highlights: [
-      "Unified global feature importance extraction (impurity, coefficients, or held-out permutation importance).",
-      "Executive, Technical, Concise, and Stakeholder PDF style presets plus optional grounded custom prompt steering.",
-      "Inline PDF preview, one-click download, and formula-sanitized CSV/JSON metric exports across projects.",
+      "Subgroup Slicing & Fairness Auditing measures Disparate Impact 4/5 rule compliance, Demographic Parity, and Equal Opportunity gaps.",
+      "Automatic PII redaction scrubs sensitive values across grounded AI narratives, deterministic fallbacks, and PDF/CSV exports.",
+      "Executive, Technical, Concise, and Stakeholder PDF style presets plus optional grounded custom prompt instructions.",
     ],
     previewType: "reports",
   },

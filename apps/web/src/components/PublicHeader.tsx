@@ -66,7 +66,7 @@ export function PublicHeader() {
             </span>
           </Link>
           <span className="rounded-md bg-[#F0ECE3] px-2 py-0.5 text-xs font-medium text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]">
-            v1.2.0
+            v1.3.0
           </span>
         </div>
 

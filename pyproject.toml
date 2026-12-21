@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dataforge"
-version = "1.2.0"
+version = "1.3.0"
 description = "Zelphi AI Data Analysis & AutoML Platform"
 readme = "README.md"
 requires-python = ">=3.12"
