@@ -21,6 +21,7 @@ from sklearn.linear_model import ElasticNet, LogisticRegression, Ridge, SGDClass
 from sklearn.model_selection import KFold, StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 
+from ml.conformal import build_classification_conformal, build_regression_conformal
 from ml.datasets.io import infer_schema
 from ml.evaluation.metrics import evaluate_classification, evaluate_regression
 from ml.preprocessing.pipeline import (
@@ -806,6 +807,15 @@ def train_and_evaluate(
         if best_y_pred is not None
         else []
     )
+    conformal: dict[str, Any] | None
+    if config.task_type == "classification":
+        conformal = build_classification_conformal(y_test, best_y_proba, best_est_classes)
+    else:
+        conformal = (
+            build_regression_conformal(y_test, best_y_pred, non_exchangeable_warning=False)
+            if best_y_pred is not None
+            else None
+        )
     del best_y_pred, best_y_proba, best_est_classes
     gc.collect()
 
@@ -853,6 +863,7 @@ def train_and_evaluate(
         "calibration": calibration,
         "top_errors": top_errors,
         "feature_bounds": feature_bounds,
+        "conformal": conformal,
         "warnings": warnings,
         "disclosure": (
             "All metrics are evaluated on held-out test rows after fitting preprocessing strictly "

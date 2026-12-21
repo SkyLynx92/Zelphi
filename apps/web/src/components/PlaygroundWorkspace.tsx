@@ -32,6 +32,8 @@ import {
   listExperiments,
   predictBatchWithExperiment,
   predictWithExperiment,
+  type ConformalConfidenceLevel,
+  type ConformalLevelKey,
   type DriftBinItem,
   type DriftReportResponse,
   type DriftStatus,
@@ -334,6 +336,9 @@ export function PlaygroundWorkspace() {
   const [expandedDriftFeature, setExpandedDriftFeature] = useState<string | null>(null);
   const driftAbortRef = useRef<AbortController | null>(null);
   const batchRunSeqRef = useRef(0);
+  const [singleConformalLevel, setSingleConformalLevel] = useState<ConformalConfidenceLevel>(0.9);
+  const [includeBatchConformal, setIncludeBatchConformal] = useState(false);
+  const [batchConformalLevel, setBatchConformalLevel] = useState<ConformalConfidenceLevel>(0.9);
 
   const resetDriftState = useCallback(() => {
     batchRunSeqRef.current += 1;
@@ -411,12 +416,27 @@ export function PlaygroundWorkspace() {
     setBatchStatus(null);
     setBatchError(null);
     setBatchResult(null);
+    setIncludeBatchConformal(false);
     resetDriftState();
 
     void getExperimentInferenceSchema(accessToken, selectedExperimentId, controller.signal)
       .then((loaded) => {
         setSchema(loaded);
         setFormValues(buildDefaultFormValues(loaded.features));
+        const levels = loaded.conformal?.levels;
+        if (levels?.["0.90"]?.available) {
+          setSingleConformalLevel(0.9);
+          setBatchConformalLevel(0.9);
+        } else if (levels?.["0.80"]?.available) {
+          setSingleConformalLevel(0.8);
+          setBatchConformalLevel(0.8);
+        } else if (levels?.["0.95"]?.available) {
+          setSingleConformalLevel(0.95);
+          setBatchConformalLevel(0.95);
+        } else {
+          setSingleConformalLevel(0.9);
+          setBatchConformalLevel(0.9);
+        }
       })
       .catch((error) => {
         if (error instanceof DOMException && error.name === "AbortError") {
@@ -472,7 +492,12 @@ export function PlaygroundWorkspace() {
           payload[feat.name] = raw;
         }
       }
-      const result = await predictWithExperiment(accessToken, selectedExperimentId, payload);
+      const result = await predictWithExperiment(
+        accessToken,
+        selectedExperimentId,
+        payload,
+        schema.conformal?.available ? singleConformalLevel : undefined,
+      );
       setPrediction(result);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to run prediction.");
@@ -576,6 +601,9 @@ export function PlaygroundWorkspace() {
         accessToken,
         experimentIdForRun,
         fileForRun,
+        includeBatchConformal
+          ? { includeConformal: true, confidenceLevel: batchConformalLevel }
+          : undefined,
       );
       const csvText = await readBlobText(blob);
       const { headers, previewRows, totalRows } = parseCsvPreview(csvText, 20);
@@ -939,7 +967,52 @@ export function PlaygroundWorkspace() {
                 </div>
               </div>
 
-              <div className="flex justify-end border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
+                {schema?.conformal?.available ? (
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-[#1F1E1B] dark:text-[#EDEDED]">
+                      <input
+                        type="checkbox"
+                        checked={includeBatchConformal}
+                        onChange={(e) => setIncludeBatchConformal(e.target.checked)}
+                        className="accent-[#006239] dark:accent-[#3ECF8E]"
+                      />
+                      <span>Include Conformal Uncertainty Columns</span>
+                    </label>
+                    <select
+                      aria-label="Batch conformal confidence"
+                      disabled={!includeBatchConformal}
+                      value={batchConformalLevel}
+                      onChange={(e) =>
+                        setBatchConformalLevel(Number(e.target.value) as ConformalConfidenceLevel)
+                      }
+                      className="rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1 text-xs text-[#1F1E1B] disabled:opacity-50 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                    >
+                      {(
+                        [
+                          { val: 0.8, key: "0.80", label: "80% confidence" },
+                          { val: 0.9, key: "0.90", label: "90% confidence" },
+                          { val: 0.95, key: "0.95", label: "95% confidence" },
+                        ] as Array<{
+                          val: ConformalConfidenceLevel;
+                          key: ConformalLevelKey;
+                          label: string;
+                        }>
+                      ).map((opt) => {
+                        const lvl = schema.conformal?.levels?.[opt.key];
+                        const avail = Boolean(lvl?.available);
+                        return (
+                          <option key={opt.key} value={opt.val} disabled={!avail}>
+                            {opt.label}
+                            {!avail ? ` (req n≥${lvl?.min_samples_required ?? 19})` : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                ) : (
+                  <span />
+                )}
                 <button
                   type="button"
                   disabled={!batchFile || batchRunning || loadingSchema}
@@ -971,13 +1044,45 @@ export function PlaygroundWorkspace() {
                         : ""}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleDownloadBatchResult}
-                    className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-xs font-medium text-white hover:bg-[#004F2E] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
-                  >
-                    Download Predictions CSV
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(() => {
+                      const reviewColIdx = batchResult.headers.indexOf("needs_review");
+                      if (reviewColIdx >= 0 && batchResult.previewRows.length > 0) {
+                        const reviewCount = batchResult.previewRows.filter(
+                          (row) => (row[reviewColIdx] ?? "").trim().toLowerCase() === "true",
+                        ).length;
+                        return (
+                          <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200">
+                            Flagged for Review: {reviewCount} / {batchResult.previewRows.length}{" "}
+                            previewed
+                          </span>
+                        );
+                      }
+                      const lowerIdx = batchResult.headers.indexOf("conformal_lower");
+                      const upperIdx = batchResult.headers.indexOf("conformal_upper");
+                      if (lowerIdx >= 0 && upperIdx >= 0 && batchResult.previewRows.length > 0) {
+                        const firstRow = batchResult.previewRows[0]!;
+                        const lo = Number(firstRow[lowerIdx]);
+                        const hi = Number(firstRow[upperIdx]);
+                        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+                          const halfW = Math.abs(hi - lo) / 2;
+                          return (
+                            <span className="rounded-full border border-[#3ECF8E]/35 bg-[#E6F4EC] px-2.5 py-1 font-mono text-[11px] font-medium text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]">
+                              Conformal Half-Width: ±{halfW.toFixed(2)}
+                            </span>
+                          );
+                        }
+                      }
+                      return null;
+                    })()}
+                    <button
+                      type="button"
+                      onClick={handleDownloadBatchResult}
+                      className="rounded-lg border border-[#3ECF8E]/40 bg-[#006239] px-4 py-2 text-xs font-medium text-white hover:bg-[#004F2E] dark:border-[#3ECF8E]/40 dark:bg-[#006239] dark:text-white dark:hover:bg-[#007746]"
+                    >
+                      Download Predictions CSV
+                    </button>
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto rounded-lg border border-[#E4DFD3] dark:border-[#2A2A2A]">
@@ -986,7 +1091,10 @@ export function PlaygroundWorkspace() {
                       <tr>
                         {batchResult.headers.map((header) => {
                           const isPredictionCol =
-                            header.startsWith("predicted_") || header === "prediction_confidence";
+                            header.startsWith("predicted_") ||
+                            header === "prediction_confidence" ||
+                            header.startsWith("conformal_") ||
+                            header === "needs_review";
                           return (
                             <th
                               key={header}
@@ -1011,7 +1119,9 @@ export function PlaygroundWorkspace() {
                           {batchResult.headers.map((header, colIdx) => {
                             const isPredictionCol =
                               header.startsWith("predicted_") ||
-                              header === "prediction_confidence";
+                              header === "prediction_confidence" ||
+                              header.startsWith("conformal_") ||
+                              header === "needs_review";
                             return (
                               <td
                                 key={`${rowIdx}-${header}`}
@@ -1398,7 +1508,58 @@ export function PlaygroundWorkspace() {
                     })}
                   </div>
 
-                  <div className="flex justify-end border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]">
+                    {schema.conformal?.available ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                          Confidence:
+                        </span>
+                        <div
+                          role="group"
+                          aria-label="Single-row conformal confidence"
+                          className="inline-flex rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-0.5 dark:border-[#2E2E2E] dark:bg-[#141414]"
+                        >
+                          {(
+                            [
+                              { val: 0.8, key: "0.80", label: "80%" },
+                              { val: 0.9, key: "0.90", label: "90%" },
+                              { val: 0.95, key: "0.95", label: "95%" },
+                            ] as Array<{
+                              val: ConformalConfidenceLevel;
+                              key: ConformalLevelKey;
+                              label: string;
+                            }>
+                          ).map((opt) => {
+                            const lvl = schema.conformal?.levels?.[opt.key];
+                            const isAvail = Boolean(lvl?.available);
+                            const isSelected = singleConformalLevel === opt.val;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                disabled={!isAvail}
+                                aria-pressed={isSelected}
+                                title={
+                                  isAvail
+                                    ? `${opt.label} conformal confidence`
+                                    : `Requires >= ${lvl?.min_samples_required ?? 19} held-out rows`
+                                }
+                                onClick={() => setSingleConformalLevel(opt.val)}
+                                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                                  isSelected
+                                    ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                                    : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <span />
+                    )}
                     <button
                       type="submit"
                       disabled={predicting || loadingSchema}
@@ -1445,6 +1606,97 @@ export function PlaygroundWorkspace() {
                         : String(prediction.predicted_value)}
                     </p>
                   </div>
+
+                  {prediction.conformal ? (
+                    <div
+                      aria-label="Conformal prediction uncertainty"
+                      className="space-y-2.5 rounded-xl border border-[#E4DFD3] bg-[#F5F2EB]/60 p-3.5 text-xs dark:border-[#262626] dark:bg-[#121212]/60"
+                    >
+                      {prediction.conformal.available ? (
+                        prediction.task_type === "regression" ? (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                                Calibrated Prediction Interval (
+                                {Math.round(prediction.conformal.confidence_level * 100)}%)
+                              </span>
+                              <span className="font-mono text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                                n={prediction.conformal.calibration_n}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <span className="font-mono text-sm font-semibold text-[#006239] dark:text-[#3ECF8E]">
+                                [
+                                {typeof prediction.conformal.lower === "number"
+                                  ? prediction.conformal.lower.toLocaleString(undefined, {
+                                      maximumFractionDigits: 4,
+                                    })
+                                  : "—"}
+                                ,{" "}
+                                {typeof prediction.conformal.upper === "number"
+                                  ? prediction.conformal.upper.toLocaleString(undefined, {
+                                      maximumFractionDigits: 4,
+                                    })
+                                  : "—"}
+                                ]
+                              </span>
+                              <span className="font-mono text-[11px] text-[#5E5A50] dark:text-[#A1A1A1]">
+                                ±{" "}
+                                {typeof prediction.conformal.half_width === "number"
+                                  ? prediction.conformal.half_width.toLocaleString(undefined, {
+                                      maximumFractionDigits: 4,
+                                    })
+                                  : "—"}
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                                Conformal Prediction Set (
+                                {Math.round(prediction.conformal.confidence_level * 100)}%)
+                              </span>
+                              {prediction.conformal.is_singleton ? (
+                                <span className="rounded-full border border-[#3ECF8E]/35 bg-[#E6F4EC] px-2 py-0.5 text-[10px] font-semibold text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]">
+                                  High Certainty (Singleton)
+                                </span>
+                              ) : prediction.conformal.set_size === 0 ? (
+                                <span className="rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200">
+                                  Review Recommended (Empty Set)
+                                </span>
+                              ) : (
+                                <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200">
+                                  Review Recommended (Ambiguous Set)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(prediction.conformal.prediction_set ?? []).length > 0 ? (
+                                (prediction.conformal.prediction_set ?? []).map((lbl) => (
+                                  <span
+                                    key={lbl}
+                                    className="rounded-md border border-[#E4DFD3] bg-[#FCFBF8] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1F1E1B] dark:border-[#2E2E2E] dark:bg-[#171717] dark:text-[#EDEDED]"
+                                  >
+                                    {lbl}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono text-[11px] text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200">
+                                  ∅ Empty Set
+                                </span>
+                              )}
+                            </div>
+                          </>
+                        )
+                      ) : null}
+                      {prediction.conformal.warning ? (
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          {prediction.conformal.warning}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   {prediction.probabilities && prediction.probabilities.length > 0 ? (
                     <div className="space-y-3">

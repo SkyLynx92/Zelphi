@@ -528,6 +528,9 @@ class PredictionContributionItem(BaseModel):
     direction: Literal["positive", "negative", "neutral"]
 
 
+_VALID_CONFORMAL_LEVELS: tuple[float, ...] = (0.8, 0.9, 0.95)
+
+
 class InferenceSchemaResponse(BaseModel):
     """Input form metadata for interactive single-row inference."""
 
@@ -540,12 +543,23 @@ class InferenceSchemaResponse(BaseModel):
     classes: list[str] | None = None
     feature_importances: list[FeatureImportanceItem] = Field(default_factory=list)
     feature_importance_method: str | None = None
+    conformal: dict[str, Any] | None = None
 
 
 class PredictRequest(BaseModel):
     """Payload containing raw feature values keyed by column name."""
 
     inputs: dict[str, Any] = Field(default_factory=dict)
+    confidence_level: float = 0.9
+
+    @field_validator("confidence_level")
+    @classmethod
+    def validate_confidence_level(cls, value: float) -> float:
+        """Restrict conformal confidence level to supported 0.80, 0.90, and 0.95 values."""
+        rounded = round(float(value), 2)
+        if rounded not in _VALID_CONFORMAL_LEVELS:
+            raise ValueError("confidence_level must be one of 0.8, 0.9, or 0.95.")
+        return rounded
 
 
 class PredictionProbability(BaseModel):
@@ -553,6 +567,24 @@ class PredictionProbability(BaseModel):
 
     label: str
     probability: float
+
+
+class ConformalPredictionOutput(BaseModel):
+    """Finite-sample split-conformal prediction interval or set output."""
+
+    confidence_level: float
+    available: bool
+    calibration_n: int = 0
+    non_exchangeable_warning: bool = False
+    warning: str | None = None
+    lower: float | None = None
+    upper: float | None = None
+    half_width: float | None = None
+    prediction_set: list[str] | None = None
+    set_size: int | None = None
+    is_singleton: bool | None = None
+    needs_review: bool | None = None
+    prob_threshold: float | None = None
 
 
 class PredictResponse(BaseModel):
@@ -565,6 +597,7 @@ class PredictResponse(BaseModel):
     predicted_value: str | float
     probabilities: list[PredictionProbability] | None = None
     contributions: list[PredictionContributionItem] = Field(default_factory=list)
+    conformal: ConformalPredictionOutput | None = None
     warnings: list[str] = Field(default_factory=list)
 
 

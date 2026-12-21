@@ -1035,3 +1035,87 @@ def test_ai_explanations_and_reports_redact_raw_pii_values() -> None:
     )
     assert secret_email not in extracted
     assert secret_ssn not in extracted
+
+
+def test_conformal_summary_in_deterministic_fallback_and_pdf() -> None:
+    """Verify conformal calibration metrics flow into deterministic fallback & +/- PDF text."""
+    from ml.reporting.pdf import _sanitize_pdf_text
+
+    assert _sanitize_pdf_text("±1.25") == "+/-1.25"
+
+    client, headers_a, _ = _build_client(groq_api_key="")
+    project_id = str(
+        client.post("/api/v1/projects", headers=headers_a, json={"name": "Conf Report P"}).json()[
+            "id"
+        ]
+    )
+
+    lines = ["x1,x2,y"]
+    for i in range(60):
+        x1 = i * 1.0
+        x2 = (i % 7) * 2.0
+        y = round(3.0 + 1.5 * x1 + 0.5 * x2 + (i % 3), 2)
+        lines.append(f"{x1},{x2},{y}")
+    csv_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+
+    dataset_id = str(
+        client.post(
+            f"/api/v1/projects/{project_id}/datasets",
+            headers=headers_a,
+            files={"file": ("conf_rep.csv", csv_bytes, "text/csv")},
+        ).json()["id"]
+    )
+    assert (
+        client.post(f"/api/v1/datasets/{dataset_id}/profile", headers=headers_a).status_code == 202
+    )
+    assert client.post(f"/api/v1/datasets/{dataset_id}/eda", headers=headers_a).status_code == 202
+
+    exp_res = client.post(
+        f"/api/v1/datasets/{dataset_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Conformal Reg Report",
+            "task_type": "regression",
+            "target_column": "y",
+            "models": ["ridge_regression"],
+            "test_size": 0.25,
+        },
+    )
+    assert exp_res.status_code == 202
+    exp_id = str(exp_res.json()["id"])
+
+    explain_res = client.post(
+        f"/api/v1/datasets/{dataset_id}/explanations",
+        headers=headers_a,
+        json={"scope": "experiment", "experiment_id": exp_id},
+    )
+    assert explain_res.status_code == 200
+    explain_body = explain_res.json()
+    assert any("Split-conformal uncertainty" in kp for kp in explain_body["key_points"])
+    assert (
+        explain_body["grounded_summary"]["experiment"]["conformal"]["method"]
+        == "split_conformal_residual"
+    )
+
+    report_res = client.post(
+        f"/api/v1/projects/{project_id}/reports",
+        headers=headers_a,
+        json={
+            "dataset_id": dataset_id,
+            "experiment_id": exp_id,
+            "report_type": "experiment",
+            "include_ai_summary": True,
+        },
+    )
+    assert report_res.status_code == 201
+    report_body = report_res.json()
+    assert report_body["sections_json"]["include_experiment"] is True
+
+    dl = client.get(f"/api/v1/reports/{report_body['id']}/download", headers=headers_a)
+    assert dl.status_code == 200
+    extracted = "\n".join(
+        m.replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\")
+        for m in re.findall(r"\(((?:\\.|[^\\()])*)\) Tj", dl.content.decode("latin-1"))
+    )
+    assert "Split-Conformal Uncertainty Calibration" in extracted
+    assert "+/-" in extracted

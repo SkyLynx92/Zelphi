@@ -326,6 +326,47 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
             "naive_baseline": _as_dict(raw_forecast.get("naive_baseline")),
         }
 
+    compact_conformal: dict[str, Any] | None = None
+    raw_conformal = metrics.get("conformal")
+    if isinstance(raw_conformal, dict) and raw_conformal.get("available"):
+        raw_levels = _as_dict(raw_conformal.get("levels"))
+        ref_lvl: dict[str, Any] | None = None
+        ref_level_num: float | None = None
+        for lvl_key, lvl_val in (("0.90", 0.9), ("0.80", 0.8)):
+            candidate_lvl = _as_dict(raw_levels.get(lvl_key))
+            if candidate_lvl.get("available"):
+                ref_lvl = candidate_lvl
+                ref_level_num = lvl_val
+                break
+        if ref_lvl is not None:
+            compact_conformal = {
+                "method": raw_conformal.get("method"),
+                "calibration_n": raw_conformal.get("calibration_n"),
+                "non_exchangeable_warning": bool(
+                    raw_conformal.get("non_exchangeable_warning", False)
+                ),
+                "reference_level": ref_level_num,
+                "calibration_coverage": ref_lvl.get("calibration_coverage"),
+            }
+            if raw_conformal.get("method") == "split_conformal_residual":
+                compact_conformal.update(
+                    {
+                        "half_width": ref_lvl.get("q_hat"),
+                        "avg_interval_width": ref_lvl.get("avg_interval_width"),
+                        "relative_width_pct": ref_lvl.get("relative_width_pct"),
+                    }
+                )
+            elif raw_conformal.get("method") == "split_conformal_lac":
+                compact_conformal.update(
+                    {
+                        "prob_threshold": ref_lvl.get("prob_threshold"),
+                        "avg_set_size": ref_lvl.get("avg_set_size"),
+                        "singleton_rate": ref_lvl.get("singleton_rate"),
+                        "ambiguous_rate": ref_lvl.get("ambiguous_rate"),
+                        "empty_set_rate": ref_lvl.get("empty_set_rate"),
+                    }
+                )
+
     summary_payload: dict[str, Any] = {
         "experiment_id": str(experiment.get("id", "")),
         "name": experiment.get("name"),
@@ -352,6 +393,8 @@ def _compact_experiment_summary(experiment: dict[str, Any]) -> dict[str, Any]:
     }
     if compact_forecast is not None:
         summary_payload["forecast"] = compact_forecast
+    if compact_conformal is not None:
+        summary_payload["conformal"] = compact_conformal
     return summary_payload
 
 

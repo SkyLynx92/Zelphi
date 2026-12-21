@@ -1539,6 +1539,52 @@ export type FeatureBoundItem =
       top_values: string[];
     };
 
+export type ConformalConfidenceLevel = 0.8 | 0.9 | 0.95;
+export type ConformalLevelKey = "0.80" | "0.90" | "0.95";
+
+export type ConformalLevelSummary = {
+  level: number;
+  available: boolean;
+  min_samples_required: number;
+  q_hat?: number | null;
+  avg_interval_width?: number | null;
+  calibration_coverage?: number | null;
+  relative_width_pct?: number | null;
+  prob_threshold?: number | null;
+  avg_set_size?: number | null;
+  singleton_rate?: number | null;
+  ambiguous_rate?: number | null;
+  empty_set_rate?: number | null;
+};
+
+export type ConformalCalibrationPayload = {
+  method: "split_conformal_residual" | "split_conformal_lac";
+  task_type: TaskType;
+  available: boolean;
+  unavailable_reason?: string | null;
+  calibration_n: number;
+  scale_reference?: "iqr" | "std" | null;
+  non_exchangeable_warning: boolean;
+  warning?: string | null;
+  levels: Record<ConformalLevelKey, ConformalLevelSummary>;
+};
+
+export type ConformalPredictionOutput = {
+  confidence_level: number;
+  available: boolean;
+  calibration_n: number;
+  non_exchangeable_warning: boolean;
+  warning?: string | null;
+  lower?: number | null;
+  upper?: number | null;
+  half_width?: number | null;
+  prediction_set?: string[] | null;
+  set_size?: number | null;
+  is_singleton?: boolean | null;
+  needs_review?: boolean | null;
+  prob_threshold?: number | null;
+};
+
 export type ExperimentMetricsPayload = {
   task_type: TaskType;
   target_column: string;
@@ -1568,6 +1614,7 @@ export type ExperimentMetricsPayload = {
   calibration?: BinaryCalibration | null;
   top_errors?: TopErrorRow[] | null;
   feature_bounds?: Record<string, FeatureBoundItem> | null;
+  conformal?: ConformalCalibrationPayload | null;
   forecast?: ForecastMetricsPayload | null;
   warnings: string[];
   disclosure: string;
@@ -1886,6 +1933,7 @@ export type InferenceSchemaResponse = {
   classes: string[] | null;
   feature_importances?: FeatureImportanceItem[];
   feature_importance_method?: string | null;
+  conformal?: ConformalCalibrationPayload | null;
 };
 
 export type PredictionProbability = {
@@ -1901,6 +1949,7 @@ export type PredictResponse = {
   predicted_value: string | number;
   probabilities: PredictionProbability[] | null;
   contributions?: PredictionContributionItem[];
+  conformal?: ConformalPredictionOutput | null;
   warnings: string[];
 };
 
@@ -1936,6 +1985,7 @@ export async function predictWithExperiment(
   accessToken: string,
   experimentId: string,
   inputs: Record<string, string | number | null>,
+  confidenceLevel?: ConformalConfidenceLevel,
 ): Promise<PredictResponse> {
   const response = await authorizedFetch(
     `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict`,
@@ -1946,7 +1996,9 @@ export async function predictWithExperiment(
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ inputs }),
+      body: JSON.stringify(
+        confidenceLevel !== undefined ? { inputs, confidence_level: confidenceLevel } : { inputs },
+      ),
     },
   );
 
@@ -1961,12 +2013,20 @@ export async function predictBatchWithExperiment(
   accessToken: string,
   experimentId: string,
   file: File,
+  options?: {
+    includeConformal?: boolean;
+    confidenceLevel?: ConformalConfidenceLevel;
+  },
 ): Promise<{ blob: Blob; filename: string }> {
   const formData = new FormData();
   formData.append("file", file);
 
+  const queryParams = options?.includeConformal
+    ? `?include_conformal=true&confidence_level=${options.confidenceLevel ?? 0.9}`
+    : "";
+
   const response = await authorizedFetch(
-    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict-batch`,
+    `${getApiBaseUrl()}/api/v1/experiments/${experimentId}/predict-batch${queryParams}`,
     accessToken,
     {
       method: "POST",

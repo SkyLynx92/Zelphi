@@ -15,6 +15,11 @@ from fastapi.responses import StreamingResponse
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 
+from ml.conformal import (
+    build_single_conformal_output,
+    format_level_key,
+    resolve_conformal_level_entry,
+)
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
 from ml.drift import DriftValidationError, compute_batch_drift
 from ml.fairness import FairnessValidationError, compute_fairness_audit, prepare_slice_groups
@@ -43,6 +48,7 @@ from services.api.app.repositories.jobs import AnalysisJobRepo
 from services.api.app.repositories.preprocessing import PreprocessingConfigRepo
 from services.api.app.repositories.projects import ProjectRepo
 from services.api.app.schemas import (
+    ConformalPredictionOutput,
     DriftReportResponse,
     ExperimentCompareRequest,
     ExperimentCompareResponse,
@@ -539,6 +545,12 @@ def get_experiment_inference_schema(
             stored_method = experiment.metrics_json.get("feature_importance_method")
             importance_method = str(stored_method) if stored_method else importance_method
     feature_importances = [FeatureImportanceItem.model_validate(item) for item in raw_importances]
+    raw_conformal = (
+        experiment.metrics_json.get("conformal")
+        if isinstance(experiment.metrics_json, dict)
+        else None
+    )
+    conformal_meta = raw_conformal if isinstance(raw_conformal, dict) else None
     return InferenceSchemaResponse(
         experiment_id=experiment.id,
         experiment_name=experiment.name,
@@ -549,6 +561,7 @@ def get_experiment_inference_schema(
         classes=schema["classes"],
         feature_importances=feature_importances,
         feature_importance_method=importance_method,
+        conformal=conformal_meta,
     )
 
 
@@ -592,6 +605,23 @@ def predict_with_experiment(
     contributions = [
         PredictionContributionItem.model_validate(item) for item in result.get("contributions", [])
     ]
+    raw_conformal = (
+        experiment.metrics_json.get("conformal")
+        if isinstance(experiment.metrics_json, dict)
+        else None
+    )
+    conformal_dict = build_single_conformal_output(
+        raw_conformal if isinstance(raw_conformal, dict) else None,
+        task_type=experiment.task_type,
+        confidence_level=payload.confidence_level,
+        predicted_value=result["predicted_value"],
+        probabilities=raw_probs if isinstance(raw_probs, list) else None,
+    )
+    conformal_out = (
+        ConformalPredictionOutput.model_validate(conformal_dict)
+        if conformal_dict is not None
+        else None
+    )
     return PredictResponse(
         experiment_id=experiment.id,
         task_type=experiment.task_type,
@@ -600,6 +630,7 @@ def predict_with_experiment(
         predicted_value=result["predicted_value"],
         probabilities=probabilities,
         contributions=contributions,
+        conformal=conformal_out,
         warnings=list(result["warnings"]),
     )
 
@@ -612,12 +643,38 @@ async def predict_batch_with_experiment(
     experiment_repo: ExperimentRepo,
     artifact_storage: ArtifactStorageDep,
     file: Annotated[UploadFile, File(...)],
+    include_conformal: Annotated[bool, Query()] = False,
+    confidence_level: Annotated[float, Query()] = 0.9,
 ) -> StreamingResponse:
     """Score an uploaded CSV file in chunks and stream back predictions."""
     enforce_user_rate_limit(request, user, bucket="compute")
+    try:
+        format_level_key(confidence_level)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="confidence_level must be one of 0.8, 0.9, or 0.95.",
+        ) from exc
+
     experiment, pipeline = _load_owned_experiment_pipeline(
         user, experiment_id, experiment_repo, artifact_storage
     )
+
+    batch_conformal_config: dict[str, Any] | None = None
+    if include_conformal:
+        raw_conformal = (
+            experiment.metrics_json.get("conformal")
+            if isinstance(experiment.metrics_json, dict)
+            else None
+        )
+        candidate_conf = raw_conformal if isinstance(raw_conformal, dict) else None
+        level_entry, err_reason = resolve_conformal_level_entry(candidate_conf, confidence_level)
+        if level_entry is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=err_reason or "Conformal calibration is unavailable for this experiment.",
+            )
+        batch_conformal_config = candidate_conf
 
     filename_raw = (file.filename or "").strip()
     if not filename_raw.lower().endswith(".csv"):
@@ -670,6 +727,8 @@ async def predict_batch_with_experiment(
                 experiment.task_type,
                 frame,
                 target_column=experiment.target_column,
+                conformal_config=batch_conformal_config,
+                confidence_level=confidence_level,
             )
         finally:
             state_refs[0] = None

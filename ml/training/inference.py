@@ -11,6 +11,7 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 
+from ml.conformal import build_batch_conformal_columns
 from ml.preprocessing.pipeline import _prepare_feature_frame
 from ml.training.explainability import extract_feature_importances
 
@@ -502,12 +503,16 @@ def iter_batch_prediction_csv_chunks(
     *,
     target_column: str,
     chunk_size: int = DEFAULT_BATCH_CHUNK_SIZE,
+    conformal_config: dict[str, Any] | None = None,
+    confidence_level: float = 0.9,
 ) -> Iterator[str]:
     """Score a validated DataFrame in bounded chunks and yield CSV text slices."""
     numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
     expected_cols = [*numeric_features, *categorical_features]
     pred_col = f"predicted_{target_column}"
     step = max(1, chunk_size)
+    raw_classes = getattr(pipeline, "classes_", None)
+    pipe_classes = [str(c) for c in raw_classes] if raw_classes is not None else None
 
     for start in range(0, len(df), step):
         orig_chunk = df.iloc[start : start + step].copy()
@@ -532,12 +537,33 @@ def iter_batch_prediction_csv_chunks(
 
         if task_type == "classification":
             orig_chunk[pred_col] = [str(val) for val in preds]
+            proba: np.ndarray[Any, Any] | None = None
             if hasattr(pipeline, "predict_proba"):
                 proba = np.asarray(pipeline.predict_proba(x_chunk), dtype=float)
                 if proba.ndim == 2 and proba.shape[0] == len(orig_chunk) and proba.shape[1] > 0:
                     orig_chunk["prediction_confidence"] = np.round(np.max(proba, axis=1), 6)
+            if conformal_config is not None:
+                extra_cols = build_batch_conformal_columns(
+                    conformal_config,
+                    task_type="classification",
+                    confidence_level=confidence_level,
+                    preds=np.asarray(preds),
+                    proba=proba,
+                    classes=pipe_classes,
+                )
+                for col_name, col_vals in extra_cols.items():
+                    orig_chunk[col_name] = col_vals
         else:
             orig_chunk[pred_col] = np.round(np.asarray(preds, dtype=float), 6)
+            if conformal_config is not None:
+                extra_cols = build_batch_conformal_columns(
+                    conformal_config,
+                    task_type="regression",
+                    confidence_level=confidence_level,
+                    preds=np.asarray(preds),
+                )
+                for col_name, col_vals in extra_cols.items():
+                    orig_chunk[col_name] = col_vals
 
         yield orig_chunk.to_csv(index=False, header=(start == 0))
 

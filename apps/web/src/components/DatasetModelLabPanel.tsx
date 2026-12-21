@@ -36,6 +36,8 @@ import {
   listPreprocessingConfigs,
   runExperimentFairnessAudit,
   type ColumnSchemaItem,
+  type ConformalConfidenceLevel,
+  type ConformalLevelKey,
   type ExperimentCompareResponse,
   type ExperimentRecord,
   type FairnessAuditResponse,
@@ -164,6 +166,7 @@ export function DatasetModelLabPanel({
   const [fairnessResult, setFairnessResult] = useState<FairnessAuditResponse | null>(null);
   const [runningFairness, setRunningFairness] = useState(false);
   const [fairnessError, setFairnessError] = useState<string | null>(null);
+  const [conformalLevel, setConformalLevel] = useState<ConformalConfidenceLevel>(0.9);
 
   useEffect(() => {
     if (!targetColumn && columns.length > 0) {
@@ -187,6 +190,19 @@ export function DatasetModelLabPanel({
     const nonTargetCols = columns.filter((col) => col.name !== activeExperiment?.target_column);
     setFairnessSliceColumn(nonTargetCols[0]?.name ?? "");
   }, [activeExperiment?.id, activeExperiment?.target_column, columns]);
+
+  useEffect(() => {
+    const levels = activeExperiment?.metrics_json?.conformal?.levels;
+    if (levels?.["0.90"]?.available) {
+      setConformalLevel(0.9);
+    } else if (levels?.["0.80"]?.available) {
+      setConformalLevel(0.8);
+    } else if (levels?.["0.95"]?.available) {
+      setConformalLevel(0.95);
+    } else {
+      setConformalLevel(0.9);
+    }
+  }, [activeExperiment?.id, activeExperiment?.metrics_json?.conformal]);
 
   const availableTimeCandidates = useMemo<TimeCandidateInfo[]>(() => {
     if (inspection?.time_candidates !== undefined) {
@@ -1960,6 +1976,310 @@ export function DatasetModelLabPanel({
                     )}
                   </div>
                 ) : null}
+              </div>
+            );
+          })()}
+
+          {(() => {
+            const isDarkTheme = resolvedTheme === "dark";
+            const conformalMeta = activeMetrics.conformal ?? null;
+            const conformalTooltipStyle = {
+              backgroundColor: isDarkTheme ? "#171717" : "#FCFBF8",
+              borderColor: isDarkTheme ? "#2E2E2E" : "#E4DFD3",
+              borderRadius: "0.5rem",
+              fontSize: "12px",
+            };
+            const conformalTooltipText = {
+              color: isDarkTheme ? "#F5F5F4" : "#1F1E1B",
+            };
+            const levelItems: Array<{
+              level: ConformalConfidenceLevel;
+              key: ConformalLevelKey;
+              label: string;
+            }> = [
+              { level: 0.8, key: "0.80", label: "80%" },
+              { level: 0.9, key: "0.90", label: "90%" },
+              { level: 0.95, key: "0.95", label: "95%" },
+            ];
+            const activeKey = conformalLevel.toFixed(2) as ConformalLevelKey;
+            const activeLevelSummary = conformalMeta?.levels?.[activeKey] ?? null;
+            const unavailableLevels = levelItems.filter(
+              (item) => !conformalMeta?.levels?.[item.key]?.available,
+            );
+            const widthValues = levelItems
+              .map((item) => conformalMeta?.levels?.[item.key]?.avg_interval_width ?? 0)
+              .filter((w) => w > 0);
+            const maxWidth = widthValues.length > 0 ? Math.max(...widthValues) : 1;
+            const clsChartData = levelItems
+              .filter((item) => conformalMeta?.levels?.[item.key]?.available)
+              .map((item) => {
+                const summary = conformalMeta!.levels[item.key]!;
+                return {
+                  level: item.label,
+                  singleton_pct: Number(((summary.singleton_rate ?? 0) * 100).toFixed(1)),
+                  ambiguous_pct: Number(((summary.ambiguous_rate ?? 0) * 100).toFixed(1)),
+                  empty_pct: Number(((summary.empty_set_rate ?? 0) * 100).toFixed(1)),
+                };
+              });
+
+            return (
+              <div
+                role="region"
+                aria-label="Conformal prediction and uncertainty calibration"
+                className="space-y-4 border-t border-[#E4DFD3] pt-4 dark:border-[#2A2A2A]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Conformal Prediction &amp; Uncertainty Calibration
+                    </p>
+                    <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                      Distribution-free finite-sample intervals and prediction sets calibrated strictly
+                      on held-out test rows.
+                    </p>
+                  </div>
+                  {conformalMeta?.available ? (
+                    <div
+                      role="group"
+                      aria-label="Conformal confidence level"
+                      className="inline-flex rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-1 dark:border-[#2E2E2E] dark:bg-[#141414]"
+                    >
+                      {levelItems.map((item) => {
+                        const lvlMeta = conformalMeta.levels?.[item.key];
+                        const isAvail = Boolean(lvlMeta?.available);
+                        const isSelected = conformalLevel === item.level;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            disabled={!isAvail}
+                            aria-pressed={isSelected}
+                            title={
+                              isAvail
+                                ? `${item.label} nominal confidence`
+                                : `Requires >= ${lvlMeta?.min_samples_required ?? 19} held-out rows`
+                            }
+                            onClick={() => setConformalLevel(item.level)}
+                            className={`rounded-md px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                              isSelected
+                                ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                                : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+
+                {!conformalMeta ? (
+                  <p className="rounded-lg border border-dashed border-[#D6D0C2] bg-[#F5F2EB]/60 px-3.5 py-2.5 text-xs text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#121212]/60 dark:text-[#898989]">
+                    Retrain an experiment to unlock split-conformal prediction intervals and
+                    set-valued uncertainty calibration.
+                  </p>
+                ) : !conformalMeta.available ? (
+                  <p className="rounded-lg border border-dashed border-[#D6D0C2] bg-[#F5F2EB]/60 px-3.5 py-2.5 text-xs text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#121212]/60 dark:text-[#898989]">
+                    {conformalMeta.unavailable_reason ??
+                      "Split-conformal calibration is unavailable for this experiment."}
+                  </p>
+                ) : (
+                  <div className="space-y-4 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60">
+                    {conformalMeta.non_exchangeable_warning ? (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200">
+                        {conformalMeta.warning ??
+                          "Chronological time-series residuals are non-exchangeable; intervals reflect tail-window errors."}
+                      </div>
+                    ) : null}
+
+                    {unavailableLevels.length > 0 ? (
+                      <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                        Unavailable levels:{" "}
+                        {unavailableLevels
+                          .map(
+                            (u) =>
+                              `${u.label} (requires >= ${conformalMeta.levels?.[u.key]?.min_samples_required ?? 19} held-out rows; current: ${conformalMeta.calibration_n})`,
+                          )
+                          .join(" · ")}
+                      </p>
+                    ) : null}
+
+                    {conformalMeta.task_type === "regression" ? (
+                      <>
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Half-Width (±)
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {typeof activeLevelSummary?.q_hat === "number"
+                                ? `±${formatMetric(activeLevelSummary.q_hat)}`
+                                : "—"}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Total Interval Width
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {formatMetric(activeLevelSummary?.avg_interval_width)}
+                              {typeof activeLevelSummary?.relative_width_pct === "number" ? (
+                                <span className="ml-1.5 text-[11px] font-normal text-[#5E5A50] dark:text-[#898989]">
+                                  ({activeLevelSummary.relative_width_pct.toFixed(1)}%{" "}
+                                  {conformalMeta.scale_reference?.toUpperCase() ?? "IQR"})
+                                </span>
+                              ) : null}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Calibration Samples
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              n={conformalMeta.calibration_n}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Calibration Coverage
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#006239] dark:text-[#3ECF8E]">
+                              {typeof activeLevelSummary?.calibration_coverage === "number"
+                                ? `${(activeLevelSummary.calibration_coverage * 100).toFixed(1)}%`
+                                : "—"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] p-3 dark:border-[#262626] dark:bg-[#171717]">
+                          <p className="text-[11px] font-medium text-[#5E5A50] dark:text-[#A1A1A1]">
+                            Interval Width Comparison Across Confidence Levels
+                          </p>
+                          {levelItems.map((item) => {
+                            const lvl = conformalMeta.levels?.[item.key];
+                            const width = lvl?.avg_interval_width ?? null;
+                            const barPct =
+                              lvl?.available && width !== null && maxWidth > 0
+                                ? Math.max(6, Math.min(100, (width / maxWidth) * 100))
+                                : 0;
+                            return (
+                              <div key={item.key} className="flex items-center gap-3 text-xs">
+                                <span className="w-10 shrink-0 font-mono text-[#5E5A50] dark:text-[#A1A1A1]">
+                                  {item.label}
+                                </span>
+                                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-[#F0ECE3] dark:bg-[#232323]">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${
+                                      conformalLevel === item.level
+                                        ? "bg-[#006239] dark:bg-[#3ECF8E]"
+                                        : "bg-[#8A8478] dark:bg-[#52525B]"
+                                    }`}
+                                    style={{ width: `${barPct.toFixed(1)}%` }}
+                                  />
+                                </div>
+                                <span className="w-24 shrink-0 text-right font-mono text-[11px] text-[#1F1E1B] dark:text-[#EDEDED]">
+                                  {lvl?.available && typeof lvl.q_hat === "number"
+                                    ? `±${formatMetric(lvl.q_hat)}`
+                                    : `Req n≥${lvl?.min_samples_required ?? 19}`}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Avg Set Size
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {formatMetric(activeLevelSummary?.avg_set_size)}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Certain Singletons
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#006239] dark:text-[#3ECF8E]">
+                              {typeof activeLevelSummary?.singleton_rate === "number"
+                                ? `${(activeLevelSummary.singleton_rate * 100).toFixed(1)}%`
+                                : "—"}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Flagged for Review
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-amber-700 dark:text-amber-300">
+                              {typeof activeLevelSummary?.ambiguous_rate === "number" ||
+                              typeof activeLevelSummary?.empty_set_rate === "number"
+                                ? `${(((activeLevelSummary?.ambiguous_rate ?? 0) + (activeLevelSummary?.empty_set_rate ?? 0)) * 100).toFixed(1)}%`
+                                : "—"}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 dark:border-[#262626] dark:bg-[#171717]">
+                            <p className="text-[10px] font-medium uppercase tracking-wide text-[#5E5A50] dark:text-[#898989]">
+                              Prob Threshold
+                            </p>
+                            <p className="mt-1 font-mono text-sm font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                              {formatMetric(activeLevelSummary?.prob_threshold)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {clsChartData.length > 0 ? (
+                          <div className="rounded-lg border border-[#E4DFD3] bg-[#FCFBF8] p-3 dark:border-[#262626] dark:bg-[#171717]">
+                            <div className="h-48 w-full">
+                              <ResponsiveContainer width="100%" height="100%">
+                                <BarChart data={clsChartData}>
+                                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                                  <XAxis
+                                    dataKey="level"
+                                    stroke={chartTheme.axis}
+                                    tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                                  />
+                                  <YAxis
+                                    domain={[0, 100]}
+                                    unit="%"
+                                    stroke={chartTheme.axis}
+                                    tick={{ fill: chartTheme.tick, fontSize: 11 }}
+                                  />
+                                  <Tooltip
+                                    contentStyle={conformalTooltipStyle}
+                                    itemStyle={conformalTooltipText}
+                                    labelStyle={conformalTooltipText}
+                                  />
+                                  <Legend wrapperStyle={{ fontSize: "12px" }} />
+                                  <Bar
+                                    dataKey="singleton_pct"
+                                    stackId="set"
+                                    name="Singletons (%)"
+                                    fill={isDarkTheme ? "#3ECF8E" : "#006239"}
+                                  />
+                                  <Bar
+                                    dataKey="ambiguous_pct"
+                                    stackId="set"
+                                    name="Ambiguous >1 (%)"
+                                    fill={isDarkTheme ? "#FBBF24" : "#D97706"}
+                                  />
+                                  <Bar
+                                    dataKey="empty_pct"
+                                    stackId="set"
+                                    name="Empty Set (%)"
+                                    fill={isDarkTheme ? "#FB7185" : "#E11D48"}
+                                  />
+                                </BarChart>
+                              </ResponsiveContainer>
+                            </div>
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })()}

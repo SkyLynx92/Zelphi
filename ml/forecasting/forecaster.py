@@ -14,6 +14,7 @@ import pandas as pd
 from sklearn.model_selection import TimeSeriesSplit, cross_val_score
 from sklearn.pipeline import Pipeline
 
+from ml.conformal import build_regression_conformal
 from ml.evaluation.metrics import evaluate_regression
 from ml.preprocessing.pipeline import (
     PreprocessingValidationError,
@@ -905,6 +906,11 @@ def train_chronological_forecast(
         for idx in held_indices
     ]
 
+    conformal = build_regression_conformal(
+        y_test_arr,
+        best_y_pred,
+        non_exchangeable_warning=True,
+    )
     del best_y_pred
     gc.collect()
 
@@ -982,6 +988,7 @@ def train_chronological_forecast(
         "calibration": None,
         "top_errors": top_errors,
         "feature_bounds": feature_bounds,
+        "conformal": conformal,
         "forecast": forecast_payload,
         "warnings": warnings,
         "disclosure": (

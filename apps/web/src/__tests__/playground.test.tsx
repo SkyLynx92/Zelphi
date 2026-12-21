@@ -720,4 +720,135 @@ describe("PlaygroundWorkspace", () => {
       "/datasets/ds-1",
     );
   });
+
+  it("displays conformal single-row prediction set/interval and supports opt-in batch conformal CSV", async () => {
+    const clsSchemaWithConformal = {
+      experiment_id: "exp-cls-1",
+      experiment_name: "Churn Classifier",
+      task_type: "classification",
+      target_column: "churn",
+      best_model_name: "logistic_regression",
+      features: [{ name: "tenure", kind: "numeric", default_value: 12.5, options: null }],
+      classes: ["no", "yes"],
+      conformal: {
+        method: "split_conformal_lac",
+        task_type: "classification",
+        available: true,
+        unavailable_reason: null,
+        calibration_n: 25,
+        non_exchangeable_warning: false,
+        warning: null,
+        levels: {
+          "0.80": { level: 0.8, available: true, min_samples_required: 4, q_hat: 0.25, prob_threshold: 0.75 },
+          "0.90": { level: 0.9, available: true, min_samples_required: 9, q_hat: 0.4, prob_threshold: 0.6 },
+          "0.95": { level: 0.95, available: true, min_samples_required: 19, q_hat: 0.65, prob_threshold: 0.35 },
+        },
+      },
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/experiments?")) {
+        return new Response(
+          JSON.stringify({ items: SUCCEEDED_EXPERIMENTS, limit: 100, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/inference-schema")) {
+        return new Response(JSON.stringify(clsSchemaWithConformal), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/predict") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-cls-1",
+            task_type: "classification",
+            target_column: "churn",
+            best_model_name: "logistic_regression",
+            predicted_value: "yes",
+            probabilities: [
+              { label: "yes", probability: 0.55 },
+              { label: "no", probability: 0.45 },
+            ],
+            contributions: [],
+            conformal: {
+              confidence_level: 0.95,
+              available: true,
+              calibration_n: 25,
+              non_exchangeable_warning: false,
+              warning: null,
+              prediction_set: ["yes", "no"],
+              set_size: 2,
+              is_singleton: false,
+              needs_review: true,
+              prob_threshold: 0.35,
+            },
+            warnings: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (
+        url.includes("/api/v1/experiments/exp-cls-1/predict-batch?include_conformal=true&confidence_level=0.8") &&
+        init?.method === "POST"
+      ) {
+        return new Response(
+          "tenure,predicted_churn,prediction_confidence,conformal_set,conformal_set_size,needs_review\n12.5,yes,0.55,no|yes,2,True\n",
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/csv; charset=utf-8",
+              "Content-Disposition": 'attachment; filename="churn_predictions.csv"',
+            },
+          },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/drift") && init?.method === "POST") {
+        return new Response(JSON.stringify({ message: "Unavailable" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ message: "Unexpected" }), { status: 500 });
+    });
+
+    renderPlayground();
+
+    const confGroup = await screen.findByRole("group", { name: "Single-row conformal confidence" });
+    fireEvent.click(within(confGroup).getByRole("button", { name: "95%" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run Prediction" }));
+
+    const resultSection = screen.getByRole("region", { name: "Prediction result" });
+    await waitFor(() => {
+      expect(within(resultSection).getByText("Conformal Prediction Set (95%)")).toBeInTheDocument();
+    });
+    expect(within(resultSection).getByText("Review Recommended (Ambiguous Set)")).toBeInTheDocument();
+
+    const predictCall = fetchSpy.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/v1/experiments/exp-cls-1/predict"),
+    );
+    expect(JSON.parse(String(predictCall![1]?.body))).toEqual({
+      inputs: { tenure: 12.5 },
+      confidence_level: 0.95,
+    });
+
+    // Switch to Batch CSV and enable opt-in Conformal Uncertainty Columns
+    fireEvent.click(screen.getByRole("button", { name: "Batch CSV" }));
+    fireEvent.click(screen.getByLabelText("Include Conformal Uncertainty Columns"));
+    fireEvent.change(screen.getByLabelText("Batch conformal confidence"), {
+      target: { value: "0.8" },
+    });
+
+    const csvFile = new File(["tenure\n12.5\n"], "batch.csv", { type: "text/csv" });
+    fireEvent.change(screen.getByLabelText("Upload CSV file for batch predictions"), {
+      target: { files: [csvFile] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Run Batch Predictions" }));
+
+    const batchResults = await screen.findByRole("region", { name: "Batch prediction results" });
+    expect(await within(batchResults).findByText("Flagged for Review: 1 / 1 previewed")).toBeInTheDocument();
+    expect(within(batchResults).getByText("no|yes")).toBeInTheDocument();
+  });
 });

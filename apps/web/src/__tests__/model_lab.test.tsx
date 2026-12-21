@@ -1450,4 +1450,153 @@ describe("DatasetModelLabPanel", () => {
       evaluation_scope: "auto",
     });
   });
+
+  it("renders Conformal Calibration card, switches 80/90/95 levels, disables small-split 95%, and handles legacy runs", async () => {
+    const expWithConformal = {
+      id: "exp-conf-1",
+      project_id: "proj-1",
+      dataset_id: "ds-1",
+      preprocessing_config_id: null,
+      job_id: "job-1",
+      owner_id: "u-1",
+      name: "Conformal Regression",
+      task_type: "regression",
+      target_column: "churn",
+      status: "succeeded",
+      config_json: {
+        task_type: "regression",
+        target_column: "churn",
+        models: ["ridge_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: false,
+        preprocessing: {},
+      },
+      metrics_json: {
+        task_type: "regression",
+        target_column: "churn",
+        primary_metric: "rmse",
+        best_model_name: "ridge_regression",
+        best_model_display_name: "Ridge Regression",
+        baseline_model_name: "dummy_regressor",
+        split: {
+          rows_before_cleaning: 60,
+          rows_after_cleaning: 60,
+          train_rows: 48,
+          test_rows: 12,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: false,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [],
+        models: [
+          {
+            model_name: "ridge_regression",
+            display_name: "Ridge Regression",
+            is_baseline: false,
+            metrics: { rmse: 4.1, mae: 3.2, mse: 16.81, r2: 0.88 },
+          },
+        ],
+        conformal: {
+          method: "split_conformal_residual",
+          task_type: "regression",
+          available: true,
+          unavailable_reason: null,
+          calibration_n: 12,
+          scale_reference: "iqr",
+          non_exchangeable_warning: false,
+          warning: null,
+          levels: {
+            "0.80": {
+              level: 0.8,
+              available: true,
+              min_samples_required: 4,
+              q_hat: 5.25,
+              avg_interval_width: 10.5,
+              calibration_coverage: 0.8333,
+              relative_width_pct: 32.0,
+            },
+            "0.90": {
+              level: 0.9,
+              available: true,
+              min_samples_required: 9,
+              q_hat: 7.5,
+              avg_interval_width: 15.0,
+              calibration_coverage: 0.9167,
+              relative_width_pct: 45.5,
+            },
+            "0.95": {
+              level: 0.95,
+              available: false,
+              min_samples_required: 19,
+              q_hat: null,
+              avg_interval_width: null,
+              calibration_coverage: null,
+              relative_width_pct: null,
+            },
+          },
+        },
+        warnings: [],
+        disclosure: "Held-out evaluation.",
+      },
+      best_model_name: "ridge_regression",
+      artifact_path: "u-1/experiments/exp-conf-1/best_model.joblib",
+      error_code: null,
+      error_message_safe: null,
+      created_at: "2026-12-05T00:00:00Z",
+      started_at: null,
+      finished_at: "2026-12-05T00:00:02Z",
+    };
+
+    const legacyExp = {
+      ...expWithConformal,
+      id: "exp-legacy-0",
+      name: "Legacy Run",
+      metrics_json: {
+        ...expWithConformal.metrics_json,
+        conformal: null,
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ items: [expWithConformal, legacyExp], limit: 50, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(<DatasetModelLabPanel datasetId="ds-1" accessToken="token-user-a" columns={COLUMNS} />);
+
+    const confRegion = await screen.findByRole("region", {
+      name: "Conformal prediction and uncertainty calibration",
+    });
+    expect(within(confRegion).getByText("n=12")).toBeInTheDocument();
+    expect(within(confRegion).getByText("15.0000")).toBeInTheDocument();
+    expect(within(confRegion).getByText("91.7%")).toBeInTheDocument();
+
+    const btn95 = within(confRegion).getByRole("button", { name: "95%" });
+    expect(btn95).toBeDisabled();
+
+    fireEvent.click(within(confRegion).getByRole("button", { name: "80%" }));
+    expect(within(confRegion).getByText("10.5000")).toBeInTheDocument();
+    expect(within(confRegion).getByText("83.3%")).toBeInTheDocument();
+
+    // Switch to legacy pre-v1.4.0 run without conformal calibration
+    const viewButtons = screen.getAllByRole("button", { name: "View" });
+    fireEvent.click(viewButtons[1]!);
+    expect(
+      await within(confRegion).findByText(
+        /Retrain an experiment to unlock split-conformal prediction intervals/i,
+      ),
+    ).toBeInTheDocument();
+  });
 });

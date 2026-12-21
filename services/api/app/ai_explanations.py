@@ -249,6 +249,41 @@ def build_deterministic_fallback_explanation(
                 f"skill_vs_naive={forecast_meta.get('skill_vs_naive_pct')}%, "
                 f"exogenous={forecast_meta.get('exogenous_strategy')}."
             )
+        conformal_meta = experiment.get("conformal")
+        if isinstance(conformal_meta, dict):
+            lvl_pct = int(round(float(conformal_meta.get("reference_level") or 0.9) * 100))
+            cal_n = conformal_meta.get("calibration_n")
+            if (
+                conformal_meta.get("method") == "split_conformal_residual"
+                and conformal_meta.get("half_width") is not None
+            ):
+                key_points.append(
+                    f"Split-conformal uncertainty ({lvl_pct}%, n={cal_n}): "
+                    f"+/-{conformal_meta.get('half_width')} interval half-width "
+                    f"(calibration coverage {conformal_meta.get('calibration_coverage')})."
+                )
+            elif (
+                conformal_meta.get("method") == "split_conformal_lac"
+                and conformal_meta.get("singleton_rate") is not None
+            ):
+                sing_pct = round(float(conformal_meta["singleton_rate"]) * 100.0, 1)
+                rev_pct = round(
+                    (
+                        float(conformal_meta.get("ambiguous_rate") or 0.0)
+                        + float(conformal_meta.get("empty_set_rate") or 0.0)
+                    )
+                    * 100.0,
+                    1,
+                )
+                key_points.append(
+                    f"Split-conformal prediction sets ({lvl_pct}%, n={cal_n}): "
+                    f"{sing_pct}% high-certainty singletons, {rev_pct}% flagged for review."
+                )
+            if conformal_meta.get("non_exchangeable_warning"):
+                caveats.append(
+                    "Chronological time-series residuals relax the i.i.d. exchangeability "
+                    "assumption of split-conformal intervals."
+                )
         warnings = experiment.get("warnings") or []
         for warn in warnings[:3]:
             caveats.append(str(warn))

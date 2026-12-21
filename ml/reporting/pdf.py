@@ -20,6 +20,7 @@ def _sanitize_pdf_text(text: str) -> str:
         .replace("\u201c", '"')
         .replace("\u201d", '"')
         .replace("\u2022", "*")
+        .replace("\u00b1", "+/-")
         .replace("\u00b2", "^2")
     )
     ascii_chars = [
@@ -389,6 +390,45 @@ def render_report_pdf(report_payload: dict[str, Any]) -> bytes:
                     + ", ".join(metric_parts[:8]),
                     size=9,
                 )
+        conformal = experiment.get("conformal")
+        if isinstance(conformal, dict):
+            lvl_pct = int(round(float(conformal.get("reference_level") or 0.9) * 100))
+            cal_n = conformal.get("calibration_n", "N/A")
+            cov = conformal.get("calibration_coverage")
+            cov_text = (
+                f"{round(float(cov) * 100.0, 1)}%" if isinstance(cov, (int, float)) else "N/A"
+            )
+            canvas.add_subheading("Split-Conformal Uncertainty Calibration", size=10)
+            if conformal.get("method") == "split_conformal_residual":
+                summary_line = (
+                    f"{lvl_pct}% confidence level (n={cal_n}): "
+                    f"+/-{_format_scalar(conformal.get('half_width'))} interval half-width | "
+                    f"Calibration coverage: {cov_text}."
+                )
+            else:
+                sing_rate = conformal.get("singleton_rate")
+                amb_rate = conformal.get("ambiguous_rate") or 0.0
+                emp_rate = conformal.get("empty_set_rate") or 0.0
+                sing_pct = (
+                    f"{round(float(sing_rate) * 100.0, 1)}%"
+                    if isinstance(sing_rate, (int, float))
+                    else "N/A"
+                )
+                rev_pct = (
+                    f"{round((float(amb_rate) + float(emp_rate)) * 100.0, 1)}%"
+                    if isinstance(amb_rate, (int, float)) and isinstance(emp_rate, (int, float))
+                    else "N/A"
+                )
+                summary_line = (
+                    f"{lvl_pct}% confidence level (n={cal_n}): "
+                    f"Avg set size={_format_scalar(conformal.get('avg_set_size'))} | "
+                    f"Singletons={sing_pct} | Flagged for review={rev_pct} | Coverage={cov_text}."
+                )
+            if conformal.get("non_exchangeable_warning"):
+                summary_line += (
+                    " Note: chronological time-series residuals relax i.i.d. exchangeability."
+                )
+            canvas.add_paragraph(summary_line, size=9)
         disclosure = experiment.get("disclosure")
         if disclosure:
             canvas.add_paragraph(f"Disclosure: {disclosure}", size=9)

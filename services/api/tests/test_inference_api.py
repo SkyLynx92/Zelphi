@@ -621,3 +621,153 @@ def test_pii_actions_replayed_cleanly_in_single_and_batch_inference() -> None:
     )
     assert batch_resp.status_code == 200
     assert len(batch_resp.text.strip().splitlines()) == 3
+
+
+def test_split_conformal_schema_single_predict_and_opt_in_batch() -> None:
+    """Verify conformal schema metadata, 80/90/95 single-row bounds, gating, and opt-in CSV."""
+    client, headers_a, _, _ = _build_client()
+    proj_resp = client.post("/api/v1/projects", headers=headers_a, json={"name": "Conformal P"})
+    assert proj_resp.status_code == 201
+    proj_id = proj_resp.json()["id"]
+
+    # 100 rows with test_size=0.2 gives n=20 held-out rows -> all 80/90/95 levels available
+    lines = ["age,salary,score,churn"]
+    for i in range(100):
+        age = 20 + (i % 40)
+        salary = 35000 + i * 750
+        score = round(10.0 + age * 0.8 + (i % 5) * 1.5, 2)
+        churn = "yes" if (age > 42 or score > 45.0) else "no"
+        lines.append(f"{age},{salary},{score},{churn}")
+    csv_100 = ("\n".join(lines) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("conformal_100.csv", csv_100, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    ds_100_id = ds_resp.json()["id"]
+
+    cls_exp = client.post(
+        f"/api/v1/datasets/{ds_100_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Conformal Cls",
+            "task_type": "classification",
+            "target_column": "churn",
+            "models": ["logistic_regression"],
+            "test_size": 0.2,
+        },
+    ).json()
+    cls_id = cls_exp["id"]
+
+    reg_exp = client.post(
+        f"/api/v1/datasets/{ds_100_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Conformal Reg",
+            "task_type": "regression",
+            "target_column": "score",
+            "models": ["ridge_regression"],
+            "test_size": 0.2,
+        },
+    ).json()
+    reg_id = reg_exp["id"]
+
+    # Schema exposes calibration metadata cleanly
+    cls_schema = client.get(f"/api/v1/experiments/{cls_id}/inference-schema", headers=headers_a)
+    assert cls_schema.status_code == 200
+    conf_meta = cls_schema.json()["conformal"]
+    assert conf_meta["available"] is True
+    assert conf_meta["calibration_n"] == 20
+    assert conf_meta["levels"]["0.95"]["available"] is True
+
+    # Single-row regression intervals widen monotonically from 0.8 -> 0.9 -> 0.95
+    widths: list[float] = []
+    for lvl in (0.8, 0.9, 0.95):
+        resp = client.post(
+            f"/api/v1/experiments/{reg_id}/predict",
+            headers=headers_a,
+            json={
+                "inputs": {"age": 35, "salary": 75000, "churn": "no"},
+                "confidence_level": lvl,
+            },
+        )
+        assert resp.status_code == 200
+        c_out = resp.json()["conformal"]
+        assert c_out["available"] is True
+        assert c_out["lower"] < resp.json()["predicted_value"] < c_out["upper"]
+        widths.append(float(c_out["half_width"]))
+    assert widths[0] <= widths[1] <= widths[2]
+
+    # Single-row classification prediction set
+    cls_pred = client.post(
+        f"/api/v1/experiments/{cls_id}/predict",
+        headers=headers_a,
+        json={"inputs": {"age": 50, "salary": 90000, "score": 52.0}, "confidence_level": 0.9},
+    )
+    assert cls_pred.status_code == 200
+    cls_conf = cls_pred.json()["conformal"]
+    assert cls_conf["available"] is True
+    assert isinstance(cls_conf["prediction_set"], list)
+    assert cls_conf["set_size"] == len(cls_conf["prediction_set"])
+    assert cls_conf["needs_review"] is (cls_conf["set_size"] != 1)
+
+    # Batch CSV opt-in appends conformal columns without breaking default behavior
+    batch_csv = b"age,salary,score\n50,90000,52.0\n24,45000,25.0\n"
+    default_batch = client.post(
+        f"/api/v1/experiments/{cls_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("b.csv", batch_csv, "text/csv")},
+    )
+    assert default_batch.status_code == 200
+    default_df = pd.read_csv(io.StringIO(default_batch.text))
+    assert "conformal_set" not in default_df.columns
+
+    optin_cls_batch = client.post(
+        f"/api/v1/experiments/{cls_id}/predict-batch?include_conformal=true&confidence_level=0.8",
+        headers=headers_a,
+        files={"file": ("b.csv", batch_csv, "text/csv")},
+    )
+    assert optin_cls_batch.status_code == 200
+    optin_cls_df = pd.read_csv(io.StringIO(optin_cls_batch.text), keep_default_na=False)
+    assert {"conformal_set", "conformal_set_size", "needs_review"} <= set(optin_cls_df.columns)
+
+    reg_batch_csv = b"age,salary,churn\n35,75000,no\n48,92000,yes\n"
+    optin_reg_batch = client.post(
+        f"/api/v1/experiments/{reg_id}/predict-batch?include_conformal=true&confidence_level=0.95",
+        headers=headers_a,
+        files={"file": ("rb.csv", reg_batch_csv, "text/csv")},
+    )
+    assert optin_reg_batch.status_code == 200
+    optin_reg_df = pd.read_csv(io.StringIO(optin_reg_batch.text))
+    assert {"conformal_lower", "conformal_upper"} <= set(optin_reg_df.columns)
+
+    # Small held-out split (40 rows, test_size=0.2 -> n=8): 0.80 available, 0.95 unavailable
+    _, ds_small_id = _upload_training_csv(client, headers_a)
+    small_reg = client.post(
+        f"/api/v1/datasets/{ds_small_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Small Split Reg",
+            "task_type": "regression",
+            "target_column": "score",
+            "models": ["ridge_regression"],
+            "test_size": 0.2,
+        },
+    ).json()
+    small_pred_95 = client.post(
+        f"/api/v1/experiments/{small_reg['id']}/predict",
+        headers=headers_a,
+        json={"inputs": {"age": 30, "salary": 60000, "churn": "no"}, "confidence_level": 0.95},
+    )
+    assert small_pred_95.status_code == 200
+    assert small_pred_95.json()["conformal"]["available"] is False
+    assert "Requires at least 19" in small_pred_95.json()["conformal"]["warning"]
+
+    small_batch_95 = client.post(
+        f"/api/v1/experiments/{small_reg['id']}/predict-batch?include_conformal=true&confidence_level=0.95",
+        headers=headers_a,
+        files={"file": ("rb.csv", reg_batch_csv, "text/csv")},
+    )
+    assert small_batch_95.status_code == 422
