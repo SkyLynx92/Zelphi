@@ -12,7 +12,15 @@ from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
 
 from ml.conformal import build_batch_conformal_columns
+from ml.features import apply_derived_features
+from ml.preprocessing.config import (
+    DATETIME_DERIVED_OPS,
+    DerivedFeatureSpec,
+    PiiAction,
+    PreprocessingValidationError,
+)
 from ml.preprocessing.pipeline import _prepare_feature_frame
+from ml.privacy import apply_pii_actions
 from ml.training.explainability import extract_feature_importances
 
 MAX_MODEL_ARTIFACT_BYTES = 50 * 1024 * 1024
@@ -217,6 +225,102 @@ def extract_inference_schema(pipeline: Pipeline) -> dict[str, Any]:
     }
 
 
+def build_raw_inference_schema_features(
+    pipeline_features: list[dict[str, Any]],
+    derived_specs: list[DerivedFeatureSpec],
+) -> list[dict[str, Any]]:
+    """Hide derived columns from input form fields and expose unrepresented raw sources."""
+    if not derived_specs:
+        return list(pipeline_features)
+
+    derived_names = {spec.name for spec in derived_specs}
+    visible = [dict(item) for item in pipeline_features if item.get("name") not in derived_names]
+    visible_names = {str(item["name"]) for item in visible}
+
+    for spec in derived_specs:
+        source_pairs: list[tuple[str, bool]] = [(spec.source_col, spec.op in DATETIME_DERIVED_OPS)]
+        if spec.secondary_col is not None:
+            source_pairs.append((spec.secondary_col, False))
+        for col_name, is_datetime_op in source_pairs:
+            if col_name in visible_names or col_name in derived_names:
+                continue
+            if is_datetime_op:
+                visible.append(
+                    {
+                        "name": col_name,
+                        "kind": "categorical",
+                        "default_value": "2025-01-15",
+                        "options": None,
+                    }
+                )
+            else:
+                visible.append(
+                    {
+                        "name": col_name,
+                        "kind": "numeric",
+                        "default_value": 0.0,
+                        "options": None,
+                    }
+                )
+            visible_names.add(col_name)
+
+    return visible
+
+
+def prepare_raw_inference_frame(
+    raw_df: pd.DataFrame,
+    config_json: dict[str, Any] | Any,
+    *,
+    expected_features: list[str] | None = None,
+    allow_missing_derived_sources: bool = True,
+) -> pd.DataFrame:
+    """Replay PII masking/hashing, derived features, and chronological lags on raw inputs."""
+    cfg_dict = (
+        config_json.model_dump(mode="json")
+        if hasattr(config_json, "model_dump")
+        else dict(config_json)
+    )
+    working = raw_df.copy()
+    working.columns = [str(col).strip() for col in working.columns]
+
+    prep_dict = cfg_dict.get("preprocessing")
+    if isinstance(prep_dict, dict):
+        raw_pii = prep_dict.get("pii_actions")
+        if isinstance(raw_pii, dict):
+            transform_actions: dict[str, PiiAction] = {}
+            for col, act in raw_pii.items():
+                if act == "mask":
+                    transform_actions[str(col)] = "mask"
+                elif act == "hash":
+                    transform_actions[str(col)] = "hash"
+            if transform_actions:
+                working = apply_pii_actions(working, transform_actions, include_drop=False)
+
+        raw_derived = prep_dict.get("derived_features")
+        if isinstance(raw_derived, list) and raw_derived:
+            specs = [
+                item
+                if isinstance(item, DerivedFeatureSpec)
+                else DerivedFeatureSpec.model_validate(item)
+                for item in raw_derived
+            ]
+            try:
+                working = apply_derived_features(
+                    working,
+                    specs,
+                    allow_missing_sources=allow_missing_derived_sources,
+                )
+            except PreprocessingValidationError as exc:
+                raise InferenceValidationError(exc.code, exc.message) from exc
+
+    if cfg_dict.get("split_strategy") == "chronological" and expected_features:
+        from ml.forecasting import augment_forecast_dataframe
+
+        working = augment_forecast_dataframe(working, cfg_dict, expected_features)
+
+    return working
+
+
 def _normalize_single_input_value(col_name: str, raw_value: Any, *, is_numeric: bool) -> Any:
     if raw_value is None:
         return np.nan
@@ -349,35 +453,158 @@ def _build_perturbation_frame(
     return _prepare_feature_frame(pd.DataFrame(batch_rows), numeric_features, categorical_features)
 
 
+def _prepare_single_with_derived_features(
+    inputs: dict[str, Any],
+    numeric_features: list[str],
+    categorical_features: list[str],
+    derived_specs: list[DerivedFeatureSpec],
+) -> tuple[pd.DataFrame, pd.DataFrame | None, list[str], dict[str, Any], list[str], set[str]]:
+    expected_features = [*numeric_features, *categorical_features]
+    expected_set = set(expected_features)
+    numeric_set = set(numeric_features)
+    derived_names = {spec.name for spec in derived_specs}
+
+    datetime_sources = {
+        spec.source_col for spec in derived_specs if spec.op in DATETIME_DERIVED_OPS
+    }
+    raw_numeric_sources = {
+        spec.source_col for spec in derived_specs if spec.op not in DATETIME_DERIVED_OPS
+    } | {spec.secondary_col for spec in derived_specs if spec.secondary_col is not None}
+    extra_sources = (datetime_sources | raw_numeric_sources) - derived_names
+    numeric_sources_only = raw_numeric_sources - datetime_sources - derived_names
+
+    allowed_keys = expected_set | extra_sources
+    warnings: list[str] = []
+    extra_keys = sorted(str(k) for k in inputs if k not in allowed_keys)
+    if extra_keys:
+        warnings.append(f"Ignored unknown input field(s): {', '.join(extra_keys)}.")
+
+    raw_row_values: dict[str, Any] = {}
+    for col in numeric_features:
+        if col not in derived_names:
+            raw_row_values[col] = _normalize_single_input_value(
+                col, inputs.get(col), is_numeric=True
+            )
+    for col in categorical_features:
+        if col not in derived_names:
+            raw_row_values[col] = _normalize_single_input_value(
+                col, inputs.get(col), is_numeric=False
+            )
+    for col in sorted(numeric_sources_only):
+        if col not in raw_row_values:
+            raw_row_values[col] = _normalize_single_input_value(
+                col, inputs.get(col), is_numeric=True
+            )
+    for col in sorted(datetime_sources - derived_names):
+        if col not in raw_row_values:
+            raw_row_values[col] = _normalize_single_input_value(
+                col, inputs.get(col), is_numeric=False
+            )
+
+    # Preserve direct derived values if caller provided them without their source columns.
+    raw_inputs_frame_keys: dict[str, Any] = dict(raw_row_values)
+    for spec in derived_specs:
+        req_cols = [spec.source_col] + ([spec.secondary_col] if spec.secondary_col else [])
+        sources_supplied = all(
+            c in inputs and inputs.get(c) is not None and str(inputs.get(c)).strip() != ""
+            for c in req_cols
+            if c not in derived_names
+        )
+        if not sources_supplied and spec.name in inputs:
+            raw_inputs_frame_keys[spec.name] = _normalize_single_input_value(
+                spec.name,
+                inputs.get(spec.name),
+                is_numeric=True,
+            )
+
+    raw_target_features: list[str] = [
+        feat for feat in expected_features if feat not in derived_names
+    ]
+    seen_targets = set(raw_target_features)
+    for spec in derived_specs:
+        for src in [spec.source_col, spec.secondary_col]:
+            if src is not None and src not in derived_names and src not in seen_targets:
+                raw_target_features.append(src)
+                seen_targets.add(src)
+    raw_target_features = raw_target_features[:_MAX_LOCAL_CONTRIBUTION_FEATURES]
+
+    batch_rows: list[dict[str, Any]] = [raw_inputs_frame_keys]
+    for feat in raw_target_features:
+        perturbed = dict(raw_inputs_frame_keys)
+        perturbed[feat] = np.nan
+        batch_rows.append(perturbed)
+
+    try:
+        computed_batch = apply_derived_features(
+            pd.DataFrame(batch_rows),
+            derived_specs,
+            allow_missing_sources=True,
+        )
+    except PreprocessingValidationError as exc:
+        raise InferenceValidationError(exc.code, exc.message) from exc
+
+    prepared_batch = _prepare_feature_frame(computed_batch, numeric_features, categorical_features)
+    x_input = prepared_batch.iloc[[0]]
+    x_batch = prepared_batch if raw_target_features else None
+    all_numeric_display = numeric_set | numeric_sources_only
+    return (
+        x_input,
+        x_batch,
+        raw_target_features,
+        raw_inputs_frame_keys,
+        warnings,
+        all_numeric_display,
+    )
+
+
 def run_single_prediction(
     pipeline: Pipeline,
     task_type: str,
     inputs: dict[str, Any],
+    *,
+    derived_features: list[DerivedFeatureSpec] | None = None,
 ) -> dict[str, Any]:
     """Run a single-row prediction using exact training preprocessing parity."""
     numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
     expected_features = [*numeric_features, *categorical_features]
     expected_set = set(expected_features)
     numeric_set = set(numeric_features)
-
-    warnings: list[str] = []
-    extra_keys = sorted(str(k) for k in inputs if k not in expected_set)
-    if extra_keys:
-        warnings.append(f"Ignored unknown input field(s): {', '.join(extra_keys)}.")
-
-    row_values: dict[str, Any] = {}
-    for col in numeric_features:
-        row_values[col] = _normalize_single_input_value(col, inputs.get(col), is_numeric=True)
-    for col in categorical_features:
-        row_values[col] = _normalize_single_input_value(col, inputs.get(col), is_numeric=False)
-
     defaults_by_feature = _extract_defaults_map(pipeline)
-    target_features = expected_features[:_MAX_LOCAL_CONTRIBUTION_FEATURES]
-    x_input = _prepare_feature_frame(
-        pd.DataFrame([row_values]),
-        numeric_features,
-        categorical_features,
-    )
+
+    if derived_features:
+        (
+            x_input,
+            x_batch_precomputed,
+            target_features,
+            row_values,
+            warnings,
+            display_numeric_set,
+        ) = _prepare_single_with_derived_features(
+            inputs,
+            numeric_features,
+            categorical_features,
+            list(derived_features),
+        )
+    else:
+        x_batch_precomputed = None
+        display_numeric_set = numeric_set
+        warnings = []
+        extra_keys = sorted(str(k) for k in inputs if k not in expected_set)
+        if extra_keys:
+            warnings.append(f"Ignored unknown input field(s): {', '.join(extra_keys)}.")
+
+        row_values = {}
+        for col in numeric_features:
+            row_values[col] = _normalize_single_input_value(col, inputs.get(col), is_numeric=True)
+        for col in categorical_features:
+            row_values[col] = _normalize_single_input_value(col, inputs.get(col), is_numeric=False)
+
+        target_features = expected_features[:_MAX_LOCAL_CONTRIBUTION_FEATURES]
+        x_input = _prepare_feature_frame(
+            pd.DataFrame([row_values]),
+            numeric_features,
+            categorical_features,
+        )
 
     try:
         preds = pipeline.predict(x_input)
@@ -393,11 +620,15 @@ def run_single_prediction(
         contributions: list[dict[str, Any]] = []
         if hasattr(pipeline, "predict_proba"):
             raw_classes = getattr(pipeline, "classes_", None)
-            x_batch = _build_perturbation_frame(
-                row_values,
-                numeric_features,
-                categorical_features,
-                target_features,
+            x_batch = (
+                x_batch_precomputed
+                if x_batch_precomputed is not None
+                else _build_perturbation_frame(
+                    row_values,
+                    numeric_features,
+                    categorical_features,
+                    target_features,
+                )
             )
             try:
                 proba_batch = np.asarray(pipeline.predict_proba(x_batch), dtype=float)
@@ -422,7 +653,7 @@ def run_single_prediction(
                         target_features,
                         row_values,
                         defaults_by_feature,
-                        numeric_set,
+                        display_numeric_set,
                     )
         return {
             "predicted_value": predicted_value,
@@ -440,11 +671,15 @@ def run_single_prediction(
 
     reg_contributions: list[dict[str, Any]] = []
     if target_features:
-        x_batch = _build_perturbation_frame(
-            row_values,
-            numeric_features,
-            categorical_features,
-            target_features,
+        x_batch = (
+            x_batch_precomputed
+            if x_batch_precomputed is not None
+            else _build_perturbation_frame(
+                row_values,
+                numeric_features,
+                categorical_features,
+                target_features,
+            )
         )
         try:
             reg_scores = np.asarray(pipeline.predict(x_batch), dtype=float).ravel()
@@ -453,7 +688,7 @@ def run_single_prediction(
                 target_features,
                 row_values,
                 defaults_by_feature,
-                numeric_set,
+                display_numeric_set,
             )
         except Exception:
             reg_contributions = []
@@ -505,6 +740,7 @@ def iter_batch_prediction_csv_chunks(
     chunk_size: int = DEFAULT_BATCH_CHUNK_SIZE,
     conformal_config: dict[str, Any] | None = None,
     confidence_level: float = 0.9,
+    output_columns: list[str] | None = None,
 ) -> Iterator[str]:
     """Score a validated DataFrame in bounded chunks and yield CSV text slices."""
     numeric_features, categorical_features, _, _ = _extract_feature_groups(pipeline)
@@ -515,16 +751,21 @@ def iter_batch_prediction_csv_chunks(
     pipe_classes = [str(c) for c in raw_classes] if raw_classes is not None else None
 
     for start in range(0, len(df), step):
-        orig_chunk = df.iloc[start : start + step].copy()
+        score_chunk = df.iloc[start : start + step]
+        if output_columns is not None:
+            keep_out = [col for col in output_columns if col in score_chunk.columns]
+            orig_chunk = score_chunk[keep_out].copy()
+        else:
+            orig_chunk = score_chunk.copy()
         aligned_data = {
             col: (
-                orig_chunk[col]
-                if col in orig_chunk.columns
-                else pd.Series(np.nan, index=orig_chunk.index)
+                score_chunk[col]
+                if col in score_chunk.columns
+                else pd.Series(np.nan, index=score_chunk.index)
             )
             for col in expected_cols
         }
-        aligned_df = pd.DataFrame(aligned_data, index=orig_chunk.index)
+        aligned_df = pd.DataFrame(aligned_data, index=score_chunk.index)
         x_chunk = _prepare_feature_frame(aligned_df, numeric_features, categorical_features)
 
         try:

@@ -11,6 +11,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.model_selection import TimeSeriesSplit, cross_val_score
 from sklearn.pipeline import Pipeline
 
@@ -27,7 +28,11 @@ from ml.preprocessing.pipeline import (
 from ml.preprocessing.transformers import Float32Transformer
 from ml.training.config import TrainingConfig
 from ml.training.diagnostics import build_feature_bounds, build_top_errors
-from ml.training.explainability import extract_feature_importances
+from ml.training.explainability import (
+    compute_held_out_permutation_importance,
+    derive_positive_importances_from_permutation,
+    extract_feature_importances,
+)
 
 MIN_CHRONOLOGICAL_ROWS = 20
 MAX_TIMELINE_TRAIN_POINTS = 90
@@ -785,19 +790,35 @@ def train_chronological_forecast(
             best_rank_key = rank_key
             best_pipeline = full_pipe
             best_y_pred = y_pred_arr.copy()
-            best_feature_importances, best_feature_importance_method = extract_feature_importances(
-                full_pipe,
-                X_eval=x_test,
-                y_eval=y_test,
-                random_state=config.random_seed,
-                top_k=15,
-            )
         else:
             del full_pipe
         del y_pred_arr
         gc.collect()
 
     assert best_pipeline is not None and best_y_pred is not None
+
+    perm_importance_payload = compute_held_out_permutation_importance(
+        best_pipeline,
+        x_test,
+        y_test,
+        task_type="regression",
+        random_seed=config.random_seed,
+        is_chronological=True,
+    )
+    if isinstance(best_pipeline.named_steps.get("model"), HistGradientBoostingRegressor):
+        best_feature_importances = derive_positive_importances_from_permutation(
+            perm_importance_payload,
+            top_k=15,
+        )
+        best_feature_importance_method = "permutation" if best_feature_importances else None
+    else:
+        best_feature_importances, best_feature_importance_method = extract_feature_importances(
+            best_pipeline,
+            X_eval=x_test,
+            y_eval=y_test,
+            random_state=config.random_seed,
+            top_k=15,
+        )
 
     top_feature_names = [str(item["feature"]) for item in best_feature_importances]
     top_errors = build_top_errors(
@@ -984,6 +1005,7 @@ def train_chronological_forecast(
         "models": results,
         "feature_importances": best_feature_importances,
         "feature_importance_method": best_feature_importance_method,
+        "permutation_importance": perm_importance_payload,
         "threshold_curve": None,
         "calibration": None,
         "top_errors": top_errors,

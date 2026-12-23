@@ -851,4 +851,57 @@ describe("PlaygroundWorkspace", () => {
     expect(await within(batchResults).findByText("Flagged for Review: 1 / 1 previewed")).toBeInTheDocument();
     expect(within(batchResults).getByText("no|yes")).toBeInTheDocument();
   });
+
+  it("displays auto-engineered derived features note across Single Row and Batch CSV modes", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/experiments?")) {
+        return new Response(
+          JSON.stringify({ items: SUCCEEDED_EXPERIMENTS, limit: 100, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v1/experiments/exp-cls-1/inference-schema")) {
+        return new Response(
+          JSON.stringify({
+            experiment_id: "exp-cls-1",
+            experiment_name: "Churn Classifier",
+            task_type: "classification",
+            target_column: "churn",
+            best_model_name: "logistic_regression",
+            features: [{ name: "tenure", kind: "numeric", default_value: 12.5, options: null }],
+            classes: ["no", "yes"],
+            derived_features: [
+              {
+                name: "price_over_qty",
+                op: "ratio",
+                source_col: "price",
+                secondary_col: "qty",
+              },
+              {
+                name: "order_month",
+                op: "date_month",
+                source_col: "order_date",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ message: "Unexpected" }), { status: 500 });
+    });
+
+    renderPlayground();
+
+    const derivedNote = await screen.findByRole("note", {
+      name: "Auto-engineered derived features",
+    });
+    expect(within(derivedNote).getByText("Auto-Engineered (2)")).toBeInTheDocument();
+    expect(within(derivedNote).getByText("price_over_qty, order_month")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Batch CSV" }));
+    expect(
+      screen.getByRole("note", { name: "Auto-engineered derived features" }),
+    ).toBeInTheDocument();
+  });
 });

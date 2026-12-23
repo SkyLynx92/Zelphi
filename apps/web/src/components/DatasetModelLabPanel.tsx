@@ -167,6 +167,7 @@ export function DatasetModelLabPanel({
   const [runningFairness, setRunningFairness] = useState(false);
   const [fairnessError, setFairnessError] = useState<string | null>(null);
   const [conformalLevel, setConformalLevel] = useState<ConformalConfidenceLevel>(0.9);
+  const [importanceView, setImportanceView] = useState<"native" | "permutation">("native");
 
   useEffect(() => {
     if (!targetColumn && columns.length > 0) {
@@ -1423,53 +1424,182 @@ export function DatasetModelLabPanel({
             );
           })() : null}
 
-          {activeMetrics.feature_importances && activeMetrics.feature_importances.length > 0 ? (
-            <div className="space-y-3 rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-4 dark:border-[#2A2A2A] dark:bg-[#1F1F1F]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
-                    Top Feature Importances
-                  </p>
-                  <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
-                    Aggregated back to original input columns for {activeMetrics.best_model_display_name}.
-                  </p>
-                </div>
-                {activeMetrics.feature_importance_method ? (
-                  <span className="rounded bg-[#E6F4EC] px-2 py-0.5 text-[11px] font-medium capitalize text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
-                    {activeMetrics.feature_importance_method}
-                  </span>
-                ) : null}
-              </div>
+          {(() => {
+            const hasNativeImportances = Boolean(
+              activeMetrics.feature_importances && activeMetrics.feature_importances.length > 0,
+            );
+            const permImportance = activeMetrics.permutation_importance ?? null;
+            const hasPermImportances = Boolean(
+              permImportance && permImportance.items && permImportance.items.length > 0,
+            );
+            const isBaselineWinner =
+              activeMetrics.best_model_name === "dummy_classifier" ||
+              activeMetrics.best_model_name === "dummy_regressor";
 
-              <ul className="space-y-2.5">
-                {activeMetrics.feature_importances.map((item) => {
-                  const pct = Math.max(0, Math.min(100, item.normalized_importance * 100));
-                  return (
-                    <li key={item.feature} className="space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate font-mono text-[#1F1E1B] dark:text-[#EDEDED]">
-                          {item.feature}
-                        </span>
-                        <span className="font-mono text-[#5E5A50] dark:text-[#A1A1A1]">
-                          {pct.toFixed(1)}%
-                        </span>
-                      </div>
-                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4DFD3] dark:bg-[#232323]">
-                        <div
-                          className="h-full rounded-full bg-[#006239] transition-all dark:bg-[#3ECF8E]"
-                          style={{ width: `${Math.max(2, pct).toFixed(1)}%` }}
-                        />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : (
-            <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
-              Global feature importances are unavailable for baseline or legacy experiments.
-            </p>
-          )}
+            if (!hasNativeImportances && !hasPermImportances && isBaselineWinner) {
+              return (
+                <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
+                  Global feature importances are unavailable for baseline or legacy experiments.
+                </p>
+              );
+            }
+
+            if (!hasNativeImportances && !hasPermImportances) {
+              return (
+                <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
+                  Global feature importances are unavailable for baseline or legacy experiments.
+                </p>
+              );
+            }
+
+            const maxPositiveMean = hasPermImportances
+              ? Math.max(
+                  ...permImportance!.items.map((item) =>
+                    item.importance_mean > 0 ? item.importance_mean : 0,
+                  ),
+                  1e-6,
+                )
+              : 1e-6;
+
+            return (
+              <div className="space-y-3 rounded-lg border border-[#E4DFD3] bg-[#F0ECE3] p-4 dark:border-[#2A2A2A] dark:bg-[#1F1F1F]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                      Top Feature Importances
+                    </p>
+                    <p className="text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                      {importanceView === "native"
+                        ? `Aggregated back to original input columns for ${activeMetrics.best_model_display_name}.`
+                        : `Held-out ${permImportance?.metric === "rmse" ? "RMSE increase" : "F1 drop"} when shuffled (${activeMetrics.best_model_display_name}).`}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {importanceView === "native" && activeMetrics.feature_importance_method ? (
+                      <span className="rounded bg-[#E6F4EC] px-2 py-0.5 text-[11px] font-medium capitalize text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                        {activeMetrics.feature_importance_method}
+                      </span>
+                    ) : null}
+                    {importanceView === "permutation" && permImportance ? (
+                      <span className="rounded bg-[#E6F4EC] px-2 py-0.5 font-mono text-[11px] font-medium text-[#006239] dark:bg-[#006239]/15 dark:text-[#3ECF8E]">
+                        {permImportance.n_repeats} repeats · n=
+                        {permImportance.sample_size.toLocaleString()}
+                      </span>
+                    ) : null}
+
+                    <div
+                      role="group"
+                      aria-label="Feature importance mode"
+                      className="inline-flex rounded-md border border-[#E4DFD3] bg-[#FCFBF8] p-0.5 dark:border-[#2E2E2E] dark:bg-[#141414]"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={importanceView === "native"}
+                        onClick={() => setImportanceView("native")}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                          importanceView === "native"
+                            ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                            : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                        }`}
+                      >
+                        Model Native
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={importanceView === "permutation"}
+                        onClick={() => setImportanceView("permutation")}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                          importanceView === "permutation"
+                            ? "border border-[#3ECF8E]/40 bg-[#006239] text-white shadow-sm"
+                            : "border border-transparent text-[#5E5A50] hover:text-[#1F1E1B] dark:text-[#898989] dark:hover:text-white"
+                        }`}
+                      >
+                        Held-Out Permutation (Mean ± Std)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {importanceView === "native" ? (
+                  hasNativeImportances ? (
+                    <ul className="space-y-2.5">
+                      {activeMetrics.feature_importances!.map((item) => {
+                        const pct = Math.max(0, Math.min(100, item.normalized_importance * 100));
+                        return (
+                          <li key={item.feature} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate font-mono text-[#1F1E1B] dark:text-[#EDEDED]">
+                                {item.feature}
+                              </span>
+                              <span className="font-mono text-[#5E5A50] dark:text-[#A1A1A1]">
+                                {pct.toFixed(1)}%
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4DFD3] dark:bg-[#232323]">
+                              <div
+                                className="h-full rounded-full bg-[#006239] transition-all dark:bg-[#3ECF8E]"
+                                style={{ width: `${Math.max(2, pct).toFixed(1)}%` }}
+                              />
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="text-xs text-[#5E5A50] dark:text-[#898989]">
+                      Model-native feature importances are unavailable for this experiment.
+                    </p>
+                  )
+                ) : hasPermImportances && permImportance ? (
+                  <ul className="space-y-2.5">
+                    {permImportance.items.map((item) => {
+                      const isNoisy = item.importance_mean <= 0;
+                      const barPct = isNoisy
+                        ? 0
+                        : Math.max(2, Math.min(100, (item.importance_mean / maxPositiveMean) * 100));
+                      const signedMean = `${item.importance_mean > 0 ? "+" : ""}${item.importance_mean.toFixed(4)}`;
+                      const stdText = item.importance_std.toFixed(4);
+                      return (
+                        <li key={item.feature} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="truncate font-mono text-[#1F1E1B] dark:text-[#EDEDED]">
+                                {item.feature}
+                              </span>
+                              {isNoisy ? (
+                                <span className="shrink-0 rounded border border-amber-400/50 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-300">
+                                  Noisy (&lt;= 0)
+                                </span>
+                              ) : null}
+                            </div>
+                            <span className="shrink-0 font-mono text-[#5E5A50] dark:text-[#A1A1A1]">
+                              {signedMean} ± {stdText}
+                            </span>
+                          </div>
+                          {isNoisy ? (
+                            <div className="h-2 w-full rounded-full border border-dashed border-amber-500/50 bg-amber-500/10 dark:border-amber-500/40 dark:bg-amber-500/10" />
+                          ) : (
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-[#E4DFD3] dark:bg-[#232323]">
+                              <div
+                                className="h-full rounded-full bg-[#006239] transition-all dark:bg-[#3ECF8E]"
+                                style={{ width: `${barPct.toFixed(1)}%` }}
+                              />
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="rounded-md border border-[#E4DFD3] bg-[#FCFBF8] px-3 py-2 text-xs text-[#5E5A50] dark:border-[#2E2E2E] dark:bg-[#171717] dark:text-[#898989]">
+                    Held-out permutation importance is unavailable for experiments trained prior to
+                    v1.4.0. Train a new experiment to inspect held-out feature impact (mean ± std).
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {activeExperiment.task_type === "classification" &&
           bestModelEntry?.metrics.confusion_matrix ? (

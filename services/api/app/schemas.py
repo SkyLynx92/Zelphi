@@ -531,6 +531,15 @@ class PredictionContributionItem(BaseModel):
 _VALID_CONFORMAL_LEVELS: tuple[float, ...] = (0.8, 0.9, 0.95)
 
 
+class DerivedFeatureSchemaItem(BaseModel):
+    """Read-only metadata describing an auto-computed derived feature."""
+
+    name: str
+    op: str
+    source_col: str
+    secondary_col: str | None = None
+
+
 class InferenceSchemaResponse(BaseModel):
     """Input form metadata for interactive single-row inference."""
 
@@ -544,6 +553,7 @@ class InferenceSchemaResponse(BaseModel):
     feature_importances: list[FeatureImportanceItem] = Field(default_factory=list)
     feature_importance_method: str | None = None
     conformal: dict[str, Any] | None = None
+    derived_features: list[DerivedFeatureSchemaItem] = Field(default_factory=list)
 
 
 class PredictRequest(BaseModel):

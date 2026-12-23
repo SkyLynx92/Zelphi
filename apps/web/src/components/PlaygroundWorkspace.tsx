@@ -822,6 +822,25 @@ export function PlaygroundWorkspace() {
             </div>
           ) : null}
 
+          {schema && (schema.derived_features?.length ?? 0) > 0 ? (
+            <div
+              role="note"
+              aria-label="Auto-engineered derived features"
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E4DFD3] bg-[#F0ECE3]/80 px-4 py-2.5 text-xs text-[#5E5A50] dark:border-[#262626] dark:bg-[#171717] dark:text-[#A1A1A1]"
+            >
+              <span className="rounded-full border border-[#3ECF8E]/35 bg-[#E6F4EC] px-2 py-0.5 text-[11px] font-medium text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]">
+                Auto-Engineered ({schema.derived_features!.length})
+              </span>
+              <span className="font-mono text-[#1F1E1B] dark:text-[#EDEDED]">
+                {schema.derived_features!.map((d) => d.name).join(", ")}
+              </span>
+              <span>
+                · Computed automatically from raw inputs during Single-Row &amp; Batch CSV
+                inference.
+              </span>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               role="group"

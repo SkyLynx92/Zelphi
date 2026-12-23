@@ -23,17 +23,24 @@ from ml.conformal import (
 from ml.datasets.io import DatasetValidationError, load_dataset_dataframe
 from ml.drift import DriftValidationError, compute_batch_drift
 from ml.fairness import FairnessValidationError, compute_fairness_audit, prepare_slice_groups
-from ml.forecasting import augment_forecast_dataframe
-from ml.preprocessing.config import PiiAction, PreprocessingConfig
-from ml.privacy import apply_pii_actions, apply_pii_actions_to_mapping
+from ml.features import apply_derived_features
+from ml.preprocessing.config import (
+    DerivedFeatureSpec,
+    PiiAction,
+    PreprocessingConfig,
+    PreprocessingValidationError,
+)
+from ml.privacy import apply_pii_actions_to_mapping
 from ml.training.config import TaskType, TrainingConfig
 from ml.training.inference import (
     InferenceValidationError,
+    build_raw_inference_schema_features,
     extract_feature_groups,
     extract_inference_schema,
     iter_batch_prediction_csv_chunks,
     load_pipeline_from_bytes,
     predict_batch_values,
+    prepare_raw_inference_frame,
     run_single_prediction,
     validate_batch_dataframe,
 )
@@ -49,6 +56,7 @@ from services.api.app.repositories.preprocessing import PreprocessingConfigRepo
 from services.api.app.repositories.projects import ProjectRepo
 from services.api.app.schemas import (
     ConformalPredictionOutput,
+    DerivedFeatureSchemaItem,
     DriftReportResponse,
     ExperimentCompareRequest,
     ExperimentCompareResponse,
@@ -465,6 +473,10 @@ def _get_transform_pii_actions(experiment: ExperimentResponse) -> dict[str, PiiA
     return {col: act for col, act in raw_actions.items() if act in ("mask", "hash")}
 
 
+def _get_derived_feature_specs(experiment: ExperimentResponse) -> list[DerivedFeatureSpec]:
+    return list(experiment.config_json.preprocessing.derived_features)
+
+
 def _load_owned_experiment_pipeline(
     user: AuthenticatedUser,
     experiment_id: UUID,
@@ -535,6 +547,8 @@ def get_experiment_inference_schema(
                     if feat_name in next_defaults and next_defaults[feat_name] is not None:
                         feat_item["default_value"] = next_defaults[feat_name]
 
+    derived_specs = _get_derived_feature_specs(experiment)
+    raw_features = build_raw_inference_schema_features(raw_features, derived_specs)
     features = [InferenceFeatureSchema.model_validate(item) for item in raw_features]
     raw_importances = schema.get("feature_importances") or []
     importance_method = schema.get("feature_importance_method")
@@ -562,6 +576,9 @@ def get_experiment_inference_schema(
         feature_importances=feature_importances,
         feature_importance_method=importance_method,
         conformal=conformal_meta,
+        derived_features=[
+            DerivedFeatureSchemaItem.model_validate(spec.model_dump()) for spec in derived_specs
+        ],
     )
 
 
@@ -588,8 +605,14 @@ def predict_with_experiment(
         if transform_actions
         else payload.inputs
     )
+    derived_specs = _get_derived_feature_specs(experiment)
     try:
-        result = run_single_prediction(pipeline, experiment.task_type, inputs_for_predict)
+        result = run_single_prediction(
+            pipeline,
+            experiment.task_type,
+            inputs_for_predict,
+            derived_features=derived_specs or None,
+        )
     except InferenceValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -694,17 +717,16 @@ async def predict_batch_with_experiment(
     finally:
         raw_bytes = b""
 
-    transform_actions = _get_transform_pii_actions(experiment)
+    uploaded_columns = [str(col).strip() for col in df.columns]
+    df.columns = uploaded_columns
     try:
-        if transform_actions:
-            df = apply_pii_actions(df, transform_actions, include_drop=False)
-        if experiment.config_json.split_strategy == "chronological":
-            num_feats, cat_feats = extract_feature_groups(pipeline)
-            df = augment_forecast_dataframe(
-                df,
-                experiment.config_json.model_dump(mode="json"),
-                [*num_feats, *cat_feats],
-            )
+        num_feats, cat_feats = extract_feature_groups(pipeline)
+        df = prepare_raw_inference_frame(
+            df,
+            experiment.config_json,
+            expected_features=[*num_feats, *cat_feats],
+            allow_missing_derived_sources=True,
+        )
         validated_df = validate_batch_dataframe(pipeline, df, max_rows=_MAX_BATCH_ROWS)
     except InferenceValidationError as exc:
         raise HTTPException(
@@ -729,6 +751,7 @@ async def predict_batch_with_experiment(
                 target_column=experiment.target_column,
                 conformal_config=batch_conformal_config,
                 confidence_level=confidence_level,
+                output_columns=uploaded_columns,
             )
         finally:
             state_refs[0] = None
@@ -791,17 +814,14 @@ async def analyze_experiment_batch_drift(
         finally:
             raw_bytes = None
 
-        transform_actions = _get_transform_pii_actions(experiment)
         try:
             numeric_features, categorical_features = extract_feature_groups(pipeline)
-            if transform_actions:
-                df = apply_pii_actions(df, transform_actions, include_drop=False)
-            if experiment.config_json.split_strategy == "chronological":
-                df = augment_forecast_dataframe(
-                    df,
-                    experiment.config_json.model_dump(mode="json"),
-                    [*numeric_features, *categorical_features],
-                )
+            df = prepare_raw_inference_frame(
+                df,
+                experiment.config_json,
+                expected_features=[*numeric_features, *categorical_features],
+                allow_missing_derived_sources=True,
+            )
             validated_df = validate_batch_dataframe(pipeline, df, max_rows=_MAX_BATCH_ROWS)
             df = None
             batch_preds = predict_batch_values(pipeline, experiment.task_type, validated_df)
@@ -826,7 +846,16 @@ async def analyze_experiment_batch_drift(
         settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
         max_baseline_bytes = settings.max_upload_mb * 1024 * 1024
         baseline_bytes = storage.download_bytes(user, dataset.storage_path)
-        keep_cols = {*numeric_features, *categorical_features, experiment.target_column.strip()}
+        derived_specs = _get_derived_feature_specs(experiment)
+        derived_sources = {spec.source_col for spec in derived_specs} | {
+            spec.secondary_col for spec in derived_specs if spec.secondary_col is not None
+        }
+        keep_cols = {
+            *numeric_features,
+            *categorical_features,
+            *derived_sources,
+            experiment.target_column.strip(),
+        }
         if experiment.config_json.split_strategy == "chronological":
             ts_col = (experiment.config_json.time_column or "").strip()
             if ts_col:
@@ -846,14 +875,18 @@ async def analyze_experiment_batch_drift(
         finally:
             baseline_bytes = None
 
-        if transform_actions:
-            baseline_df = apply_pii_actions(baseline_df, transform_actions, include_drop=False)
-        if experiment.config_json.split_strategy == "chronological":
-            baseline_df = augment_forecast_dataframe(
+        try:
+            baseline_df = prepare_raw_inference_frame(
                 baseline_df,
-                experiment.config_json.model_dump(mode="json"),
-                [*numeric_features, *categorical_features],
+                experiment.config_json,
+                expected_features=[*numeric_features, *categorical_features],
+                allow_missing_derived_sources=True,
             )
+        except InferenceValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
 
         try:
             drift_result = compute_batch_drift(
@@ -1039,13 +1072,18 @@ def audit_experiment_fairness(
             )
 
         is_chrono = experiment.config_json.split_strategy == "chronological"
+        derived_specs = _get_derived_feature_specs(experiment)
+        derived_names = {spec.name for spec in derived_specs}
+        derived_sources = {spec.source_col for spec in derived_specs} | {
+            spec.secondary_col for spec in derived_specs if spec.secondary_col is not None
+        }
         raw_model_feats = [
             f
             for f in [*numeric_features, *categorical_features]
-            if not (is_chrono and f.startswith("ts_"))
+            if not (is_chrono and f.startswith("ts_")) and f not in derived_names
         ]
         time_col = (experiment.config_json.time_column or "").strip() if is_chrono else ""
-        keep_cols = {*raw_model_feats, target_col, slice_col}
+        keep_cols = {*raw_model_feats, *derived_sources, target_col, slice_col}
         if time_col:
             keep_cols.add(time_col)
 
@@ -1079,16 +1117,36 @@ def audit_experiment_fairness(
                 detail=f"Target column '{target_col}' was not found in the source dataset.",
             )
 
+        if derived_specs:
+            try:
+                df = apply_derived_features(df, derived_specs, allow_missing_sources=True)
+            except PreprocessingValidationError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=exc.message,
+                ) from exc
+
         prep_cfg = experiment.config_json.preprocessing
         model_and_target_cols = [
             c
             for c in df.columns
-            if c in set(raw_model_feats) or c == target_col or (time_col and c == time_col)
+            if c in set(raw_model_feats)
+            or c in derived_sources
+            or c in derived_names
+            or c == target_col
+            or (time_col and c == time_col)
         ]
         if prep_cfg.drop_duplicates and model_and_target_cols:
             df = df.drop_duplicates(subset=model_and_target_cols).reset_index(drop=True)
         if prep_cfg.missing_row_policy == "drop_any" and model_and_target_cols:
-            req_cols = [c for c in df.columns if c in set(raw_model_feats) or c == target_col]
+            req_cols = [
+                c
+                for c in df.columns
+                if c in set(raw_model_feats)
+                or c in derived_sources
+                or c in derived_names
+                or c == target_col
+            ]
             if req_cols:
                 df = df.dropna(subset=req_cols).reset_index(drop=True)
 
@@ -1141,15 +1199,18 @@ def audit_experiment_fairness(
 
         feature_df = df.copy()
         df = None
-        transform_actions = _get_transform_pii_actions(experiment)
-        if transform_actions:
-            feature_df = apply_pii_actions(feature_df, transform_actions, include_drop=False)
-        if is_chrono:
-            feature_df = augment_forecast_dataframe(
+        try:
+            feature_df = prepare_raw_inference_frame(
                 feature_df,
-                experiment.config_json.model_dump(mode="json"),
-                [*numeric_features, *categorical_features],
+                experiment.config_json,
+                expected_features=[*numeric_features, *categorical_features],
+                allow_missing_derived_sources=True,
             )
+        except InferenceValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.message,
+            ) from exc
 
         eval_idx, evaluated_on, scope_disclosure, split_warnings = _select_fairness_eval_indices(
             feature_df=feature_df,

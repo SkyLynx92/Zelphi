@@ -469,4 +469,129 @@ describe("DatasetPreprocessingPanel", () => {
     const sentBody = JSON.parse(String(previewCall![1]?.body));
     expect(sentBody.config.pii_actions).toEqual({ email: "hash", ssn: "drop" });
   });
+
+  it("adds and removes derived features in Feature Engineering Studio and sends them in preview", async () => {
+    const studioColumns: ColumnSchemaItem[] = [
+      ...SAMPLE_COLUMNS,
+      {
+        name: "income",
+        safe_name: "income",
+        index: 3,
+        inferred_type: "numeric",
+        override_type: null,
+        effective_type: "numeric",
+        null_count: 0,
+      },
+      {
+        name: "signup_date",
+        safe_name: "signup_date",
+        index: 4,
+        inferred_type: "datetime",
+        override_type: null,
+        effective_type: "datetime",
+        null_count: 0,
+      },
+    ];
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Not profiled" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            dataset_id: "ds-1",
+            summary: {
+              rows_before: 10,
+              rows_after_cleaning: 10,
+              duplicates_removed: 0,
+              missing_rows_removed: 0,
+              train_rows: 8,
+              test_rows: 2,
+              train_outliers_removed: 0,
+              input_feature_count: 5,
+              output_feature_count: 5,
+              numeric_features: ["age", "income", "income_over_age"],
+              categorical_features: ["city"],
+              target_column: "target",
+              random_seed: 42,
+              test_size: 0.2,
+              fitted_on_train_only: true,
+              derived_features_added: 1,
+            },
+            outlier_summary: [],
+            output_columns: ["age", "income", "income_over_age", "city_LA"],
+            train_preview_rows: [{ age: 0, income: 0, income_over_age: 1.5, city_LA: 1 }],
+            test_preview_rows: [{ age: 1, income: 1, income_over_age: 0.8, city_LA: 0 }],
+            warnings: [],
+            pipeline_steps: ["Feature engineering (1 derived cols): income_over_age=ratio"],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(
+      <DatasetPreprocessingPanel
+        datasetId="ds-1"
+        accessToken="token-user-a"
+        columns={studioColumns}
+      />,
+    );
+
+    await screen.findByText("Feature Engineering Studio");
+    fireEvent.change(screen.getByLabelText(/Target Column/i), { target: { value: "target" } });
+    fireEvent.change(screen.getByLabelText("Derived feature operation"), {
+      target: { value: "ratio" },
+    });
+    fireEvent.change(screen.getByLabelText("Primary source column"), {
+      target: { value: "income" },
+    });
+    fireEvent.change(screen.getByLabelText("Secondary source column"), {
+      target: { value: "age" },
+    });
+    fireEvent.change(screen.getByLabelText("Derived feature name"), {
+      target: { value: "income_over_age" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Feature" }));
+
+    expect(screen.getByText("1 / 15 rules")).toBeInTheDocument();
+    expect(screen.getByText("income_over_age = income / age")).toBeInTheDocument();
+
+    // Verify pill removal works cleanly and can re-add
+    fireEvent.click(screen.getByRole("button", { name: "Remove income_over_age" }));
+    expect(screen.getByText("0 / 15 rules")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Derived feature name"), {
+      target: { value: "income_over_age" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Feature" }));
+    expect(screen.getByText("1 / 15 rules")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview Pipeline" }));
+    await screen.findByText("Feature engineering (1 derived cols): income_over_age=ratio");
+
+    const previewCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith("/preprocessing/preview"),
+    );
+    expect(previewCall).toBeDefined();
+    const sentBody = JSON.parse(String(previewCall![1]?.body));
+    expect(sentBody.config.derived_features).toEqual([
+      {
+        name: "income_over_age",
+        op: "ratio",
+        source_col: "income",
+        secondary_col: "age",
+      },
+    ]);
+  });
 });

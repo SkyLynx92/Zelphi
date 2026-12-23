@@ -20,18 +20,15 @@ from sklearn.preprocessing import (
 )
 
 from ml.datasets.io import infer_schema
-from ml.preprocessing.config import PiiAction, PreprocessingConfig
+from ml.preprocessing.config import (
+    PiiAction,
+    PreprocessingConfig,
+)
+from ml.preprocessing.config import (
+    PreprocessingValidationError as PreprocessingValidationError,
+)
 from ml.preprocessing.transformers import IQRClipper
 from ml.privacy import apply_pii_actions
-
-
-class PreprocessingValidationError(Exception):
-    """Domain validation error surfaced with safe code/message."""
-
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 def _serialize_cell(value: Any) -> Any:
@@ -85,8 +82,10 @@ def apply_stateless_row_cleaning(
             f"Drop column(s) not found in dataset: {', '.join(missing_drops)}.",
         )
 
+    derived_names = {spec.name for spec in config.derived_features}
     if config.selected_features is not None:
-        missing_selected = [col for col in config.selected_features if col not in existing]
+        allowed_selected = existing | derived_names
+        missing_selected = [col for col in config.selected_features if col not in allowed_selected]
         if missing_selected:
             raise PreprocessingValidationError(
                 "COLUMN_NOT_FOUND",
@@ -113,6 +112,15 @@ def apply_stateless_row_cleaning(
     if all_drop_cols:
         working = working.drop(columns=all_drop_cols)
 
+    if config.derived_features:
+        from ml.features import apply_derived_features
+
+        working = apply_derived_features(
+            working,
+            config.derived_features,
+            allow_missing_sources=False,
+        )
+
     duplicates_removed = 0
     if config.drop_duplicates:
         before_dedupe = len(working)
@@ -135,6 +143,7 @@ def apply_stateless_row_cleaning(
         "duplicates_removed": duplicates_removed,
         "missing_rows_removed": missing_rows_removed,
         "pii_columns_acted": len(config.pii_actions),
+        "derived_features_added": len(config.derived_features),
     }
 
 
@@ -581,6 +590,16 @@ def preview_preprocessing_pipeline(
         )
         pipeline_steps.insert(
             0, f"PII guardrails ({len(config.pii_actions)} cols): {actions_summary}"
+        )
+    if config.derived_features:
+        derived_summary = ", ".join(
+            f"{spec.name}={spec.op}" for spec in config.derived_features[:6]
+        )
+        if len(config.derived_features) > 6:
+            derived_summary += ", ..."
+        pipeline_steps.insert(
+            1 if config.pii_actions else 0,
+            f"Feature engineering ({len(config.derived_features)} derived cols): {derived_summary}",
         )
     if "feature_selector" in pipeline.named_steps:
         pipeline_steps.append(

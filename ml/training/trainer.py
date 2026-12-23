@@ -40,7 +40,11 @@ from ml.training.diagnostics import (
     build_feature_bounds,
     build_top_errors,
 )
-from ml.training.explainability import extract_feature_importances
+from ml.training.explainability import (
+    compute_held_out_permutation_importance,
+    derive_positive_importances_from_permutation,
+    extract_feature_importances,
+)
 
 
 class TrainingValidationError(Exception):
@@ -676,6 +680,7 @@ def train_and_evaluate(
     results: list[dict[str, Any]] = []
     best_rank_key: tuple[Any, ...] | None = None
     best_artifact_bytes = b""
+    best_pipeline: Pipeline | None = None
     best_feature_importances: list[dict[str, Any]] = []
     best_feature_importance_method: str | None = None
     best_y_pred: np.ndarray[Any, Any] | None = None
@@ -758,13 +763,7 @@ def train_and_evaluate(
             best_artifact_bytes = buffer.getvalue()
             buffer.close()
             best_rank_key = rank_key
-            best_feature_importances, best_feature_importance_method = extract_feature_importances(
-                full_pipe,
-                X_eval=x_test,
-                y_eval=y_test,
-                random_state=config.random_seed,
-                top_k=15,
-            )
+            best_pipeline = full_pipe
             best_y_pred = np.asarray(y_pred).copy()
             best_est_classes = list(est_classes) if est_classes is not None else None
             best_y_proba = None
@@ -772,10 +771,39 @@ def train_and_evaluate(
                 proba_arr = np.asarray(y_proba, dtype=np.float32)
                 if proba_arr.ndim == 2 and bool(np.all(np.isfinite(proba_arr))):
                     best_y_proba = proba_arr.copy()
-            if best_feature_importance_method == "permutation":
-                gc.collect()
 
         del full_pipe, y_pred, y_proba
+        gc.collect()
+
+    perm_importance_payload: dict[str, Any] | None = None
+    if best_pipeline is not None:
+        perm_importance_payload = compute_held_out_permutation_importance(
+            best_pipeline,
+            x_test,
+            y_test,
+            task_type=config.task_type,
+            random_seed=config.random_seed,
+            is_chronological=False,
+        )
+        best_estimator = best_pipeline.named_steps.get("model")
+        if isinstance(
+            best_estimator,
+            (HistGradientBoostingClassifier, HistGradientBoostingRegressor),
+        ):
+            best_feature_importances = derive_positive_importances_from_permutation(
+                perm_importance_payload,
+                top_k=15,
+            )
+            best_feature_importance_method = "permutation" if best_feature_importances else None
+        else:
+            best_feature_importances, best_feature_importance_method = extract_feature_importances(
+                best_pipeline,
+                X_eval=x_test,
+                y_eval=y_test,
+                random_state=config.random_seed,
+                top_k=15,
+            )
+        del best_pipeline
         gc.collect()
 
     top_feature_names = [str(item["feature"]) for item in best_feature_importances]
@@ -859,6 +887,7 @@ def train_and_evaluate(
         "models": results,
         "feature_importances": best_feature_importances,
         "feature_importance_method": best_feature_importance_method,
+        "permutation_importance": perm_importance_payload,
         "threshold_curve": threshold_curve,
         "calibration": calibration,
         "top_errors": top_errors,

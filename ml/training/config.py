@@ -121,4 +121,9 @@ class TrainingConfig(BaseModel):
             and self.target_column in self.preprocessing.selected_features
         ):
             raise ValueError("Target column cannot be listed in preprocessing.selected_features.")
+        for spec in self.preprocessing.derived_features:
+            if self.target_column in (spec.name, spec.source_col, spec.secondary_col):
+                raise ValueError(
+                    "Target column cannot be used as the name or source of a derived feature."
+                )
         return self

@@ -13,6 +13,8 @@ import {
   type CategoricalEncodingStrategy,
   type CategoricalImputationStrategy,
   type ColumnSchemaItem,
+  type DerivedFeatureOp,
+  type DerivedFeatureSpec,
   type MissingRowPolicy,
   type NumericImputationStrategy,
   type NumericScalingStrategy,
@@ -162,6 +164,107 @@ function inferClientPiiHints(columns: ColumnSchemaItem[]): PiiFinding[] {
   return hints;
 }
 
+const MAX_DERIVED_FEATURES = 15;
+const DERIVED_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
+const RESERVED_DERIVED_PREFIXES = ["ts_", "predicted_", "conformal_"];
+
+type DerivedOpMeta = {
+  op: DerivedFeatureOp;
+  label: string;
+  binary: boolean;
+  datetime: boolean;
+  suffix: string;
+  joiner?: string;
+};
+
+const DERIVED_OP_OPTIONS: DerivedOpMeta[] = [
+  { op: "ratio", label: "Ratio (A / B)", binary: true, datetime: false, suffix: "", joiner: "over" },
+  {
+    op: "difference",
+    label: "Difference (A - B)",
+    binary: true,
+    datetime: false,
+    suffix: "",
+    joiner: "minus",
+  },
+  { op: "sum", label: "Sum (A + B)", binary: true, datetime: false, suffix: "", joiner: "plus" },
+  {
+    op: "product",
+    label: "Product (A × B)",
+    binary: true,
+    datetime: false,
+    suffix: "",
+    joiner: "times",
+  },
+  { op: "log1p", label: "Log1p", binary: false, datetime: false, suffix: "log1p" },
+  { op: "square", label: "Square", binary: false, datetime: false, suffix: "sq" },
+  { op: "abs", label: "Absolute Value", binary: false, datetime: false, suffix: "abs" },
+  { op: "date_year", label: "Date: Year", binary: false, datetime: true, suffix: "year" },
+  { op: "date_month", label: "Date: Month", binary: false, datetime: true, suffix: "month" },
+  {
+    op: "date_dayofweek",
+    label: "Date: Day of Week",
+    binary: false,
+    datetime: true,
+    suffix: "dayofweek",
+  },
+  {
+    op: "date_is_weekend",
+    label: "Date: Is Weekend",
+    binary: false,
+    datetime: true,
+    suffix: "is_weekend",
+  },
+];
+
+function getDerivedOpMeta(op: DerivedFeatureOp): DerivedOpMeta {
+  return DERIVED_OP_OPTIONS.find((item) => item.op === op) ?? DERIVED_OP_OPTIONS[0]!;
+}
+
+function sanitizeIdentifierPart(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9_]+/g, "_")
+    .replaceAll(/^_+|_+$/g, "");
+  return cleaned || "col";
+}
+
+function suggestDerivedFeatureName(
+  op: DerivedFeatureOp,
+  sourceCol: string,
+  secondaryCol: string,
+): string {
+  const meta = getDerivedOpMeta(op);
+  const left = sanitizeIdentifierPart(sourceCol);
+  let candidate =
+    meta.binary && secondaryCol
+      ? `${left}_${meta.joiner ?? meta.op}_${sanitizeIdentifierPart(secondaryCol)}`
+      : `${left}_${meta.suffix || meta.op}`;
+  if (!/^[a-zA-Z_]/.test(candidate)) {
+    candidate = `feat_${candidate}`;
+  }
+  const lower = candidate.toLowerCase();
+  if (RESERVED_DERIVED_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+    candidate = `feat_${candidate}`;
+  }
+  return candidate.slice(0, 64);
+}
+
+function formatDerivedFormula(spec: DerivedFeatureSpec): string {
+  if (spec.op === "ratio") return `${spec.source_col} / ${spec.secondary_col ?? ""}`;
+  if (spec.op === "difference") return `${spec.source_col} - ${spec.secondary_col ?? ""}`;
+  if (spec.op === "sum") return `${spec.source_col} + ${spec.secondary_col ?? ""}`;
+  if (spec.op === "product") return `${spec.source_col} × ${spec.secondary_col ?? ""}`;
+  if (spec.op === "log1p") return `log1p(${spec.source_col})`;
+  if (spec.op === "square") return `(${spec.source_col})²`;
+  if (spec.op === "abs") return `abs(${spec.source_col})`;
+  if (spec.op === "date_year") return `year(${spec.source_col})`;
+  if (spec.op === "date_month") return `month(${spec.source_col})`;
+  if (spec.op === "date_dayofweek") return `dayofweek(${spec.source_col})`;
+  return `is_weekend(${spec.source_col})`;
+}
+
 const DEFAULT_CONFIG: PreprocessingConfig = {
   target_column: null,
   drop_columns: [],
@@ -180,6 +283,7 @@ const DEFAULT_CONFIG: PreprocessingConfig = {
   test_size: 0.2,
   random_seed: 42,
   pii_actions: {},
+  derived_features: [],
 };
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -220,6 +324,13 @@ export function DatasetPreprocessingPanel({
   const [preview, setPreview] = useState<PreprocessingPreviewResponse | null>(null);
   const [splitTab, setSplitTab] = useState<"train" | "test">("train");
   const [profilePiiFindings, setProfilePiiFindings] = useState<PiiFinding[] | null>(null);
+
+  const [derivedOp, setDerivedOp] = useState<DerivedFeatureOp>("ratio");
+  const [derivedSourceCol, setDerivedSourceCol] = useState("");
+  const [derivedSecondaryCol, setDerivedSecondaryCol] = useState("");
+  const [derivedName, setDerivedName] = useState("");
+  const [derivedNameEdited, setDerivedNameEdited] = useState(false);
+  const [derivedError, setDerivedError] = useState<string | null>(null);
 
   const loadSavedConfigs = useCallback(
     async (signal?: AbortSignal) => {
@@ -277,12 +388,75 @@ export function DatasetPreprocessingPanel({
     return Array.from(byCol.values());
   }, [columns, config.pii_actions, profilePiiFindings]);
 
+  const activeDerivedOpMeta = useMemo(() => getDerivedOpMeta(derivedOp), [derivedOp]);
+
+  const eligibleDerivedColumns = useMemo(() => {
+    const blocked = new Set<string>([
+      ...config.drop_columns,
+      ...Object.keys(config.pii_actions ?? {}),
+    ]);
+    if (config.target_column) {
+      blocked.add(config.target_column);
+    }
+    if (activeDerivedOpMeta.datetime) {
+      const nonNumeric = columns.filter(
+        (col) =>
+          !blocked.has(col.name) &&
+          col.effective_type !== "numeric" &&
+          col.effective_type !== "boolean",
+      );
+      return [...nonNumeric].sort((a, b) => {
+        if (a.effective_type === "datetime" && b.effective_type !== "datetime") return -1;
+        if (a.effective_type !== "datetime" && b.effective_type === "datetime") return 1;
+        return 0;
+      });
+    }
+    return columns.filter((col) => !blocked.has(col.name) && col.effective_type === "numeric");
+  }, [activeDerivedOpMeta.datetime, columns, config.drop_columns, config.pii_actions, config.target_column]);
+
+  useEffect(() => {
+    const validNames = new Set(eligibleDerivedColumns.map((col) => col.name));
+    const nextPrimary = validNames.has(derivedSourceCol)
+      ? derivedSourceCol
+      : (eligibleDerivedColumns[0]?.name ?? "");
+    if (nextPrimary !== derivedSourceCol) {
+      setDerivedSourceCol(nextPrimary);
+    }
+
+    let nextSecondary = derivedSecondaryCol;
+    if (activeDerivedOpMeta.binary) {
+      if (!validNames.has(derivedSecondaryCol)) {
+        const alternate = eligibleDerivedColumns.find((c) => c.name !== nextPrimary);
+        nextSecondary = alternate?.name ?? eligibleDerivedColumns[0]?.name ?? "";
+      }
+    } else {
+      nextSecondary = "";
+    }
+    if (nextSecondary !== derivedSecondaryCol) {
+      setDerivedSecondaryCol(nextSecondary);
+    }
+
+    if (!derivedNameEdited) {
+      setDerivedName(
+        nextPrimary ? suggestDerivedFeatureName(derivedOp, nextPrimary, nextSecondary) : "",
+      );
+    }
+  }, [
+    activeDerivedOpMeta.binary,
+    derivedNameEdited,
+    derivedOp,
+    derivedSecondaryCol,
+    derivedSourceCol,
+    eligibleDerivedColumns,
+  ]);
+
   function resolveConfigForSubmit(): PreprocessingConfig {
     const trimmedVariance = varianceInput.trim();
     const parsedVariance = trimmedVariance ? Number(trimmedVariance) : null;
     return {
       ...config,
       pii_actions: config.pii_actions ?? {},
+      derived_features: config.derived_features ?? [],
       variance_threshold:
         parsedVariance !== null && !Number.isNaN(parsedVariance) ? parsedVariance : null,
     };
@@ -295,6 +469,14 @@ export function DatasetPreprocessingPanel({
       if (targetVal && targetVal in nextPii) {
         delete nextPii[targetVal];
       }
+      const nextDerived = targetVal
+        ? (prev.derived_features ?? []).filter(
+            (spec) =>
+              spec.name !== targetVal &&
+              spec.source_col !== targetVal &&
+              spec.secondary_col !== targetVal,
+          )
+        : (prev.derived_features ?? []);
       return {
         ...prev,
         target_column: targetVal,
@@ -302,6 +484,7 @@ export function DatasetPreprocessingPanel({
           ? prev.drop_columns.filter((col) => col !== targetVal)
           : prev.drop_columns,
         pii_actions: nextPii,
+        derived_features: nextDerived,
         missing_row_policy:
           targetVal === null && prev.missing_row_policy === "drop_target_only"
             ? "keep"
@@ -319,9 +502,19 @@ export function DatasetPreprocessingPanel({
       } else {
         nextPii[colName] = action;
       }
+      const nextDerived =
+        action === "keep"
+          ? (prev.derived_features ?? [])
+          : (prev.derived_features ?? []).filter(
+              (spec) =>
+                spec.name !== colName &&
+                spec.source_col !== colName &&
+                spec.secondary_col !== colName,
+            );
       return {
         ...prev,
         pii_actions: nextPii,
+        derived_features: nextDerived,
         drop_columns: prev.drop_columns.filter((c) => c !== colName),
       };
     });
@@ -336,9 +529,16 @@ export function DatasetPreprocessingPanel({
         nextPii[item.column] = item.recommended_action;
         droppedByRecommended.add(item.column);
       }
+      const nextDerived = (prev.derived_features ?? []).filter(
+        (spec) =>
+          !droppedByRecommended.has(spec.name) &&
+          !droppedByRecommended.has(spec.source_col) &&
+          !(spec.secondary_col && droppedByRecommended.has(spec.secondary_col)),
+      );
       return {
         ...prev,
         pii_actions: nextPii,
+        derived_features: nextDerived,
         drop_columns: prev.drop_columns.filter((c) => !droppedByRecommended.has(c)),
       };
     });
@@ -348,20 +548,102 @@ export function DatasetPreprocessingPanel({
     if (colName === config.target_column) return;
     setConfig((prev) => {
       const exists = prev.drop_columns.includes(colName);
+      const nextDrops = exists
+        ? prev.drop_columns.filter((c) => c !== colName)
+        : [...prev.drop_columns, colName];
+      const nextDerived = exists
+        ? (prev.derived_features ?? [])
+        : (prev.derived_features ?? []).filter(
+            (spec) =>
+              spec.name !== colName &&
+              spec.source_col !== colName &&
+              spec.secondary_col !== colName,
+          );
       return {
         ...prev,
-        drop_columns: exists
-          ? prev.drop_columns.filter((c) => c !== colName)
-          : [...prev.drop_columns, colName],
+        drop_columns: nextDrops,
+        derived_features: nextDerived,
       };
     });
+  }
+
+  function handleAddDerivedFeature() {
+    setDerivedError(null);
+    const existingList = config.derived_features ?? [];
+    if (existingList.length >= MAX_DERIVED_FEATURES) {
+      setDerivedError(`Maximum of ${MAX_DERIVED_FEATURES} derived features reached.`);
+      return;
+    }
+    const source = derivedSourceCol.trim();
+    const secondary = activeDerivedOpMeta.binary ? derivedSecondaryCol.trim() : null;
+    if (!source) {
+      setDerivedError("Select an eligible primary source column first.");
+      return;
+    }
+    if (activeDerivedOpMeta.binary && !secondary) {
+      setDerivedError("Select a secondary numeric column for this binary operation.");
+      return;
+    }
+    const candidateName = derivedName.trim();
+    if (!DERIVED_NAME_PATTERN.test(candidateName)) {
+      setDerivedError(
+        "Feature name must start with a letter or underscore and use only letters, digits, or underscores.",
+      );
+      return;
+    }
+    if (
+      RESERVED_DERIVED_PREFIXES.some((prefix) => candidateName.toLowerCase().startsWith(prefix))
+    ) {
+      setDerivedError("Feature name cannot start with ts_, predicted_, or conformal_.");
+      return;
+    }
+    if (columns.some((col) => col.name === candidateName)) {
+      setDerivedError(`Feature name "${candidateName}" already exists in this dataset.`);
+      return;
+    }
+    if (existingList.some((spec) => spec.name === candidateName)) {
+      setDerivedError(`Derived feature "${candidateName}" is already configured.`);
+      return;
+    }
+
+    const nextSpec: DerivedFeatureSpec = {
+      name: candidateName,
+      op: derivedOp,
+      source_col: source,
+      secondary_col: secondary,
+    };
+    setConfig((prev) => ({
+      ...prev,
+      derived_features: [...(prev.derived_features ?? []), nextSpec],
+      selected_features:
+        prev.selected_features !== null
+          ? [...prev.selected_features, candidateName]
+          : prev.selected_features,
+    }));
+    setDerivedNameEdited(false);
+    setDerivedName("");
+  }
+
+  function handleRemoveDerivedFeature(featureName: string) {
+    setDerivedError(null);
+    setConfig((prev) => ({
+      ...prev,
+      derived_features: (prev.derived_features ?? []).filter((spec) => spec.name !== featureName),
+      selected_features:
+        prev.selected_features !== null
+          ? prev.selected_features.filter((c) => c !== featureName)
+          : prev.selected_features,
+    }));
   }
 
   function handleLoadSaved(record: PreprocessingConfigRecord) {
     setConfig({
       ...record.config_json,
       pii_actions: record.config_json.pii_actions ?? {},
+      derived_features: record.config_json.derived_features ?? [],
     });
+    setDerivedError(null);
+    setDerivedNameEdited(false);
     setConfigName(record.name);
     setIsDefault(record.is_default);
     setVarianceInput(
@@ -796,6 +1078,198 @@ export function DatasetPreprocessingPanel({
         ) : null}
 
         <div
+          aria-label="Feature engineering studio"
+          className="mt-5 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-[#1F1E1B] dark:text-[#EDEDED]">
+                Feature Engineering Studio
+              </h3>
+              <p className="mt-0.5 text-[11px] text-[#5E5A50] dark:text-[#898989]">
+                Build safe, allowlisted derived columns computed consistently across previews,
+                Cleaned CSV exports, training, and live inference.
+              </p>
+            </div>
+            <span className="rounded bg-[#F0ECE3] px-2 py-0.5 font-mono text-[11px] text-[#5E5A50] dark:bg-[#232323] dark:text-[#A1A1A1]">
+              {(config.derived_features ?? []).length} / {MAX_DERIVED_FEATURES} rules
+            </span>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
+            <div>
+              <label
+                htmlFor="derived-op-select"
+                className="block text-[11px] font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+              >
+                Operation
+              </label>
+              <select
+                id="derived-op-select"
+                aria-label="Derived feature operation"
+                value={derivedOp}
+                onChange={(e) => {
+                  const nextOp = e.target.value as DerivedFeatureOp;
+                  setDerivedOp(nextOp);
+                  setDerivedNameEdited(false);
+                  setDerivedError(null);
+                }}
+                className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-xs text-[#1F1E1B] dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+              >
+                {DERIVED_OP_OPTIONS.map((item) => (
+                  <option key={item.op} value={item.op}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="derived-source-select"
+                className="block text-[11px] font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+              >
+                Primary Column
+              </label>
+              <select
+                id="derived-source-select"
+                aria-label="Primary source column"
+                value={derivedSourceCol}
+                disabled={eligibleDerivedColumns.length === 0}
+                onChange={(e) => {
+                  const nextSrc = e.target.value;
+                  setDerivedSourceCol(nextSrc);
+                  setDerivedError(null);
+                  if (!derivedNameEdited) {
+                    setDerivedName(
+                      suggestDerivedFeatureName(derivedOp, nextSrc, derivedSecondaryCol),
+                    );
+                  }
+                }}
+                className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-xs text-[#1F1E1B] disabled:opacity-50 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+              >
+                {eligibleDerivedColumns.length === 0 ? (
+                  <option value="">No eligible columns</option>
+                ) : (
+                  eligibleDerivedColumns.map((col) => (
+                    <option key={col.name} value={col.name}>
+                      {col.name} ({col.effective_type})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            {activeDerivedOpMeta.binary ? (
+              <div>
+                <label
+                  htmlFor="derived-secondary-select"
+                  className="block text-[11px] font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+                >
+                  Secondary Column
+                </label>
+                <select
+                  id="derived-secondary-select"
+                  aria-label="Secondary source column"
+                  value={derivedSecondaryCol}
+                  disabled={eligibleDerivedColumns.length === 0}
+                  onChange={(e) => {
+                    const nextSec = e.target.value;
+                    setDerivedSecondaryCol(nextSec);
+                    setDerivedError(null);
+                    if (!derivedNameEdited) {
+                      setDerivedName(
+                        suggestDerivedFeatureName(derivedOp, derivedSourceCol, nextSec),
+                      );
+                    }
+                  }}
+                  className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 text-xs text-[#1F1E1B] disabled:opacity-50 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED]"
+                >
+                  {eligibleDerivedColumns.length === 0 ? (
+                    <option value="">No eligible columns</option>
+                  ) : (
+                    eligibleDerivedColumns.map((col) => (
+                      <option key={col.name} value={col.name}>
+                        {col.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            ) : null}
+
+            <div>
+              <label
+                htmlFor="derived-name-input"
+                className="block text-[11px] font-medium text-[#5E5A50] dark:text-[#A1A1A1]"
+              >
+                Output Column Name
+              </label>
+              <input
+                id="derived-name-input"
+                type="text"
+                aria-label="Derived feature name"
+                value={derivedName}
+                placeholder="e.g. price_per_unit"
+                onChange={(e) => {
+                  setDerivedName(e.target.value);
+                  setDerivedNameEdited(true);
+                  setDerivedError(null);
+                }}
+                className="mt-1 w-full rounded-md border border-[#D6D0C2] bg-[#FCFBF8] px-2.5 py-1.5 font-mono text-xs text-[#1F1E1B] placeholder:text-[#5E5A50]/70 dark:border-[#333333] dark:bg-[#232323] dark:text-[#EDEDED] dark:placeholder:text-[#898989]"
+              />
+            </div>
+
+            <div className={activeDerivedOpMeta.binary ? "" : "lg:col-start-5"}>
+              <button
+                type="button"
+                disabled={
+                  (config.derived_features ?? []).length >= MAX_DERIVED_FEATURES ||
+                  eligibleDerivedColumns.length === 0 ||
+                  !derivedName.trim()
+                }
+                onClick={handleAddDerivedFeature}
+                className="w-full rounded-md border border-[#3ECF8E]/40 bg-[#006239] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#004F2E] disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#006239] dark:hover:bg-[#007746]"
+              >
+                Add Feature
+              </button>
+            </div>
+          </div>
+
+          {derivedError ? (
+            <p
+              role="alert"
+              className="mt-2 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200"
+            >
+              {derivedError}
+            </p>
+          ) : null}
+
+          {(config.derived_features ?? []).length > 0 ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {(config.derived_features ?? []).map((spec) => (
+                <span
+                  key={spec.name}
+                  className="inline-flex items-center gap-2 rounded-md border border-[#3ECF8E]/35 bg-[#E6F4EC] px-2.5 py-1 font-mono text-[11px] text-[#006239] dark:border-[#3ECF8E]/30 dark:bg-[#006239]/20 dark:text-[#3ECF8E]"
+                >
+                  <span>
+                    {spec.name} = {formatDerivedFormula(spec)}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${spec.name}`}
+                    onClick={() => handleRemoveDerivedFeature(spec.name)}
+                    className="rounded px-1 text-xs font-bold text-[#006239] hover:bg-[#006239]/15 dark:text-[#3ECF8E] dark:hover:bg-[#3ECF8E]/20"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        <div
           aria-label="Privacy and PII guardrails"
           className="mt-5 rounded-lg border border-[#E4DFD3] bg-[#F5F2EB]/60 p-4 dark:border-[#262626] dark:bg-[#121212]/60"
         >
@@ -980,6 +1454,9 @@ export function DatasetPreprocessingPanel({
                     {item.config_json.numeric_imputation}/{item.config_json.numeric_scaling} · Cat:{" "}
                     {item.config_json.categorical_imputation}/{item.config_json.categorical_encoding}{" "}
                     · Outliers: {item.config_json.outlier_method}
+                    {(item.config_json.derived_features?.length ?? 0) > 0
+                      ? ` · Derived: ${item.config_json.derived_features!.length}`
+                      : ""}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">

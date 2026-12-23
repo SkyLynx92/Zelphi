@@ -771,3 +771,131 @@ def test_split_conformal_schema_single_predict_and_opt_in_batch() -> None:
         files={"file": ("rb.csv", reg_batch_csv, "text/csv")},
     )
     assert small_batch_95.status_code == 422
+
+
+def test_derived_features_replay_in_schema_single_batch_drift_and_fairness() -> None:
+    """Verify derived_features replay cleanly across schema, single, batch, drift, and fairness."""
+    client, headers_a, _, _ = _build_client()
+    proj_resp = client.post("/api/v1/projects", headers=headers_a, json={"name": "Derived E2E"})
+    assert proj_resp.status_code == 201
+    proj_id = proj_resp.json()["id"]
+
+    rows = ["region,order_date,price,qty,bought"]
+    for i in range(40):
+        region = "north" if i % 2 == 0 else "south"
+        month = (i % 12) + 1
+        qty = (i % 4) + 1
+        price = 20.0 + (i * 4.0)
+        unit = price / qty
+        bought = "yes" if (unit > 30.0 or month >= 7) else "no"
+        rows.append(f"{region},2026-{month:02d}-15,{price:.1f},{qty},{bought}")
+    raw_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("derived_orders.csv", raw_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    ds_id = ds_resp.json()["id"]
+
+    exp_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/experiments",
+        headers=headers_a,
+        json={
+            "name": "Derived Classifier",
+            "task_type": "classification",
+            "target_column": "bought",
+            "models": ["logistic_regression"],
+            "preprocessing": {
+                "derived_features": [
+                    {
+                        "name": "price_over_qty",
+                        "op": "ratio",
+                        "source_col": "price",
+                        "secondary_col": "qty",
+                    },
+                    {
+                        "name": "order_month",
+                        "op": "date_month",
+                        "source_col": "order_date",
+                    },
+                ]
+            },
+        },
+    )
+    assert exp_resp.status_code == 202
+    exp_id = exp_resp.json()["id"]
+    fetched_exp = client.get(f"/api/v1/experiments/{exp_id}", headers=headers_a)
+    assert fetched_exp.status_code == 200
+    assert fetched_exp.json()["metrics_json"]["permutation_importance"] is not None
+
+    # /inference-schema hides derived cols from form inputs and exposes raw order_date + metadata
+    schema_resp = client.get(f"/api/v1/experiments/{exp_id}/inference-schema", headers=headers_a)
+    assert schema_resp.status_code == 200
+    schema_body = schema_resp.json()
+    field_names = [item["name"] for item in schema_body["features"]]
+    assert "price_over_qty" not in field_names
+    assert "order_month" not in field_names
+    assert {"region", "price", "qty", "order_date"} <= set(field_names)
+    assert [d["name"] for d in schema_body["derived_features"]] == [
+        "price_over_qty",
+        "order_month",
+    ]
+
+    # /predict computes derived cols from raw inputs without unknown-field warnings
+    pred_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/predict",
+        headers=headers_a,
+        json={
+            "inputs": {
+                "region": "north",
+                "order_date": "2026-10-12",
+                "price": 140.0,
+                "qty": 2.0,
+            }
+        },
+    )
+    assert pred_resp.status_code == 200
+    pred_body = pred_resp.json()
+    assert pred_body["warnings"] == []
+    contrib_feats = {c["feature"] for c in pred_body["contributions"]}
+    assert "price_over_qty" not in contrib_feats
+    assert "order_month" not in contrib_feats
+
+    # /predict-batch accepts raw CSV and streams original columns + predictions only
+    batch_csv = b"region,order_date,price,qty\nnorth,2026-10-12,140.0,2\nsouth,2026-02-05,24.0,3\n"
+    batch_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/predict-batch",
+        headers=headers_a,
+        files={"file": ("raw_orders.csv", batch_csv, "text/csv")},
+    )
+    assert batch_resp.status_code == 200
+    batch_df = pd.read_csv(io.StringIO(batch_resp.text))
+    assert list(batch_df.columns) == [
+        "region",
+        "order_date",
+        "price",
+        "qty",
+        "predicted_bought",
+        "prediction_confidence",
+    ]
+
+    # /drift projects raw source columns from baseline dataset and evaluates derived features
+    drift_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/drift",
+        headers=headers_a,
+        files={"file": ("raw_orders.csv", batch_csv, "text/csv")},
+    )
+    assert drift_resp.status_code == 200
+    drift_features = {f["feature"] for f in drift_resp.json()["features"]}
+    assert {"price_over_qty", "order_month"} <= drift_features
+
+    # /fairness-audit projects raw source columns cleanly
+    fair_resp = client.post(
+        f"/api/v1/experiments/{exp_id}/fairness-audit",
+        headers=headers_a,
+        json={"slice_column": "region", "evaluation_scope": "auto"},
+    )
+    assert fair_resp.status_code == 200
+    assert len(fair_resp.json()["subgroups"]) == 2

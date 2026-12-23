@@ -450,3 +450,106 @@ def test_pii_actions_validation_preview_save_and_cleaned_csv_export() -> None:
     assert "ssn" not in csv_text.splitlines()[0]
     assert "p***@acme.org" in csv_text
     assert "pii_hash_" in csv_text
+
+
+def test_derived_features_validation_preview_save_and_cleaned_csv_export() -> None:
+    """Verify derived_features validation (422), preview steps, save, and Cleaned CSV columns."""
+    client, headers_a, _, _ = _build_test_client()
+    proj = client.post("/api/v1/projects", headers=headers_a, json={"name": "Derived Prep"})
+    assert proj.status_code == 201
+    proj_id = proj.json()["id"]
+
+    rows = ["price,qty,order_date,target"]
+    for i in range(15):
+        rows.append(f"{20 + i * 5},{(i % 3) + 1},2026-{(i % 12) + 1:02d}-15,{i % 2}")
+    raw_csv = ("\n".join(rows) + "\n").encode("utf-8")
+
+    ds_resp = client.post(
+        f"/api/v1/projects/{proj_id}/datasets",
+        headers=headers_a,
+        files={"file": ("orders.csv", raw_csv, "text/csv")},
+    )
+    assert ds_resp.status_code == 201
+    ds_id = ds_resp.json()["id"]
+
+    # Reserved prefix and target leakage rejected with 422
+    bad_reserved = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing/preview",
+        headers=headers_a,
+        json={
+            "config": {
+                "target_column": "target",
+                "derived_features": [
+                    {"name": "ts_month", "op": "date_month", "source_col": "order_date"}
+                ],
+            }
+        },
+    )
+    assert bad_reserved.status_code == 422
+
+    bad_target = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing/preview",
+        headers=headers_a,
+        json={
+            "config": {
+                "target_column": "target",
+                "derived_features": [
+                    {
+                        "name": "leak_ratio",
+                        "op": "ratio",
+                        "source_col": "price",
+                        "secondary_col": "target",
+                    }
+                ],
+            }
+        },
+    )
+    assert bad_target.status_code == 422
+
+    cfg = {
+        "target_column": "target",
+        "derived_features": [
+            {
+                "name": "price_per_unit",
+                "op": "ratio",
+                "source_col": "price",
+                "secondary_col": "qty",
+            },
+            {
+                "name": "order_month",
+                "op": "date_month",
+                "source_col": "order_date",
+            },
+        ],
+    }
+    preview_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing/preview",
+        headers=headers_a,
+        json={"config": cfg, "preview_limit": 10},
+    )
+    assert preview_resp.status_code == 200
+    preview_body = preview_resp.json()
+    assert preview_body["summary"]["derived_features_added"] == 2
+    assert "price_per_unit" in preview_body["output_columns"]
+    assert "order_month" in preview_body["output_columns"]
+    assert any("Feature engineering (2 derived cols)" in s for s in preview_body["pipeline_steps"])
+
+    save_resp = client.post(
+        f"/api/v1/datasets/{ds_id}/preprocessing",
+        headers=headers_a,
+        json={"name": "Derived Features Config", "config": cfg},
+    )
+    assert save_resp.status_code == 201
+    cfg_id = save_resp.json()["id"]
+    assert len(save_resp.json()["config_json"]["derived_features"]) == 2
+
+    export_resp = client.get(
+        f"/api/v1/datasets/{ds_id}/preprocessing/{cfg_id}/export-csv",
+        headers=headers_a,
+    )
+    assert export_resp.status_code == 200
+    csv_lines = [line for line in export_resp.text.strip().splitlines() if line]
+    header_cols = csv_lines[0].split(",")
+    assert "price_per_unit" in header_cols
+    assert "order_month" in header_cols
+    assert len(csv_lines) == 16

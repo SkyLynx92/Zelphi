@@ -585,6 +585,26 @@ export interface ProfileCategoricalValue {
 
 export type PiiAction = "drop" | "mask" | "hash";
 
+export type DerivedFeatureOp =
+  | "ratio"
+  | "difference"
+  | "sum"
+  | "product"
+  | "log1p"
+  | "square"
+  | "abs"
+  | "date_year"
+  | "date_month"
+  | "date_dayofweek"
+  | "date_is_weekend";
+
+export interface DerivedFeatureSpec {
+  name: string;
+  op: DerivedFeatureOp;
+  source_col: string;
+  secondary_col?: string | null;
+}
+
 export type PiiFinding = {
   column: string;
   pii_type: string;
@@ -852,6 +872,7 @@ export type PreprocessingConfig = {
   test_size: number;
   random_seed: number;
   pii_actions?: Record<string, PiiAction>;
+  derived_features?: DerivedFeatureSpec[];
 };
 
 export type PreprocessingConfigRecord = {
@@ -898,6 +919,7 @@ export type PreprocessingPreviewSummary = {
   random_seed: number;
   test_size: number;
   fitted_on_train_only: boolean;
+  derived_features_added?: number;
 };
 
 export type PreprocessingPreviewResponse = {
@@ -1474,6 +1496,20 @@ export type FeatureImportanceItem = {
   normalized_importance: number;
 };
 
+export type PermutationImportanceItem = {
+  feature: string;
+  importance_mean: number;
+  importance_std: number;
+};
+
+export type PermutationImportancePayload = {
+  metric: string;
+  n_repeats: number;
+  sample_size: number;
+  total_features: number;
+  items: PermutationImportanceItem[];
+};
+
 export type PredictionContributionItem = {
   feature: string;
   value: string | number | null;
@@ -1610,6 +1646,7 @@ export type ExperimentMetricsPayload = {
   models: TrainedModelResult[];
   feature_importances?: FeatureImportanceItem[];
   feature_importance_method?: string | null;
+  permutation_importance?: PermutationImportancePayload | null;
   threshold_curve?: BinaryThresholdCurve | null;
   calibration?: BinaryCalibration | null;
   top_errors?: TopErrorRow[] | null;
@@ -1934,6 +1971,7 @@ export type InferenceSchemaResponse = {
   feature_importances?: FeatureImportanceItem[];
   feature_importance_method?: string | null;
   conformal?: ConformalCalibrationPayload | null;
+  derived_features?: DerivedFeatureSpec[];
 };
 
 export type PredictionProbability = {

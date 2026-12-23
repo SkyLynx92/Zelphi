@@ -1599,4 +1599,122 @@ describe("DatasetModelLabPanel", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("toggles between Model Native and Held-Out Permutation importance and handles legacy fallback", async () => {
+    const expWithPerm = {
+      id: "exp-perm-1",
+      project_id: "proj-1",
+      dataset_id: "ds-1",
+      preprocessing_config_id: null,
+      job_id: "job-perm-1",
+      owner_id: "u-1",
+      name: "Permutation Run",
+      task_type: "classification",
+      target_column: "churn",
+      status: "succeeded",
+      config_json: {
+        task_type: "classification",
+        target_column: "churn",
+        models: ["logistic_regression"],
+        test_size: 0.2,
+        random_seed: 42,
+        stratify: true,
+        preprocessing: {},
+      },
+      metrics_json: {
+        task_type: "classification",
+        target_column: "churn",
+        primary_metric: "f1_weighted",
+        best_model_name: "logistic_regression",
+        best_model_display_name: "Logistic Regression",
+        baseline_model_name: "dummy_classifier",
+        split: {
+          rows_before_cleaning: 100,
+          rows_after_cleaning: 100,
+          train_rows: 80,
+          test_rows: 20,
+          train_outliers_removed: 0,
+          test_size: 0.2,
+          random_seed: 42,
+          stratified: true,
+          fitted_on_train_only: true,
+        },
+        class_distribution: [],
+        models: [],
+        feature_importances: [
+          { feature: "age", importance: 1.5, normalized_importance: 0.8 },
+          { feature: "noise_col", importance: 0.375, normalized_importance: 0.2 },
+        ],
+        feature_importance_method: "coefficients",
+        permutation_importance: {
+          metric: "f1_weighted",
+          n_repeats: 5,
+          sample_size: 20,
+          total_features: 2,
+          items: [
+            { feature: "age", importance_mean: 0.145, importance_std: 0.022 },
+            { feature: "noise_col", importance_mean: -0.012, importance_std: 0.008 },
+          ],
+        },
+        warnings: [],
+        disclosure: "Evaluated strictly on held-out test rows.",
+      },
+      best_model_name: "logistic_regression",
+      artifact_path: "u-1/experiments/exp-perm-1/best_model.joblib",
+      error_code: null,
+      error_message_safe: null,
+      created_at: "2026-12-05T00:00:00Z",
+      started_at: null,
+      finished_at: "2026-12-05T00:00:02Z",
+    };
+
+    const legacyExp = {
+      ...expWithPerm,
+      id: "exp-legacy-perm",
+      name: "Legacy Run",
+      metrics_json: {
+        ...expWithPerm.metrics_json,
+        permutation_importance: null,
+      },
+    };
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ items: [], limit: 50, offset: 0, count: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ items: [expWithPerm, legacyExp], limit: 50, offset: 0, count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    render(<DatasetModelLabPanel datasetId="ds-1" accessToken="token-user-a" columns={COLUMNS} />);
+
+    const modeGroup = await screen.findByRole("group", { name: "Feature importance mode" });
+    expect(within(modeGroup).getByRole("button", { name: "Model Native" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByText("80.0%")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(modeGroup).getByRole("button", { name: "Held-Out Permutation (Mean ± Std)" }),
+    );
+    expect(screen.getByText("+0.1450 ± 0.0220")).toBeInTheDocument();
+    expect(screen.getByText("-0.0120 ± 0.0080")).toBeInTheDocument();
+    expect(screen.getByText("Noisy (<= 0)")).toBeInTheDocument();
+
+    // Switch to legacy experiment and confirm graceful fallback copy
+    const viewButtons = screen.getAllByRole("button", { name: "View" });
+    fireEvent.click(viewButtons[1]!);
+    expect(
+      await screen.findByText(
+        /Held-out permutation importance is unavailable for experiments trained prior to v1\.4\.0/i,
+      ),
+    ).toBeInTheDocument();
+  });
 });

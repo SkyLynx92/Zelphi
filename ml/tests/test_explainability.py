@@ -3,9 +3,11 @@
 import numpy as np
 import pandas as pd
 
+from ml.forecasting import train_chronological_forecast
 from ml.preprocessing import PreprocessingConfig
 from ml.training import (
     TrainingConfig,
+    compute_held_out_permutation_importance,
     extract_feature_importances,
     extract_inference_schema,
     load_pipeline_from_bytes,
@@ -267,3 +269,99 @@ def test_explainability_for_extra_trees_sgd_and_elastic_net() -> None:
         "group",
     }
     assert len(enet_metrics["feature_importances"]) >= 1
+
+
+def test_held_out_permutation_importance_metrics_noisy_features_and_budget() -> None:
+    """Verify held-out permutation importance scores, noisy <= 0 retention, and budgets."""
+    rng = np.random.default_rng(101)
+    n = 120
+    signal = rng.normal(0.0, 1.0, size=n)
+    noise = rng.normal(0.0, 1.0, size=n)
+    target = np.where(signal > 0.0, "yes", "no")
+    cls_df = pd.DataFrame({"signal": signal, "noise": noise, "purchased": target})
+
+    cls_metrics, _ = train_and_evaluate(
+        cls_df,
+        TrainingConfig(
+            task_type="classification",
+            target_column="purchased",
+            models=["hist_gradient_boosting_classifier"],
+        ),
+    )
+    perm_cls = cls_metrics["permutation_importance"]
+    assert perm_cls is not None
+    assert perm_cls["metric"] == "f1_weighted"
+    assert perm_cls["n_repeats"] == 5
+    assert perm_cls["total_features"] == 2
+    by_feat = {item["feature"]: item for item in perm_cls["items"]}
+    assert by_feat["signal"]["importance_mean"] > 0.1
+    assert by_feat["signal"]["importance_std"] >= 0.0
+    assert by_feat["noise"]["importance_mean"] <= 0.0
+    # HGB derives positive feature_importances from the single permutation pass
+    assert cls_metrics["feature_importance_method"] == "permutation"
+    assert [f["feature"] for f in cls_metrics["feature_importances"]] == ["signal"]
+
+    # Dummy baseline skips permutation importance cleanly
+    dummy_metrics, _ = train_and_evaluate(
+        cls_df,
+        TrainingConfig(
+            task_type="classification",
+            target_column="purchased",
+            models=["dummy_classifier"],
+        ),
+    )
+    assert dummy_metrics["permutation_importance"] is None
+
+    # Wide feature count (>40 cols) shrinks budget to n_repeats=2 and max_rows=300
+    wide_n = 420
+    wide_cols = {
+        f"f_{i:02d}": rng.normal(0.0, 1.0, size=wide_n).astype(np.float32) for i in range(42)
+    }
+    wide_y = 2.0 * wide_cols["f_00"] + rng.normal(0.0, 0.1, size=wide_n)
+    wide_x = pd.DataFrame(wide_cols)
+    reg_metrics, reg_bytes = train_and_evaluate(
+        pd.concat([wide_x, pd.Series(wide_y, name="y")], axis=1),
+        TrainingConfig(
+            task_type="regression",
+            target_column="y",
+            models=["ridge_regression"],
+        ),
+    )
+    assert reg_metrics["permutation_importance"] is not None
+    assert reg_metrics["permutation_importance"]["metric"] == "rmse"
+    wide_pipe = load_pipeline_from_bytes(reg_bytes)
+    budget_perm = compute_held_out_permutation_importance(
+        wide_pipe,
+        wide_x,
+        pd.Series(wide_y),
+        task_type="regression",
+        random_seed=42,
+    )
+    assert budget_perm is not None
+    assert budget_perm["n_repeats"] == 2
+    assert budget_perm["sample_size"] == 300
+    assert budget_perm["total_features"] == 42
+    assert len(budget_perm["items"]) == 25
+
+    # Chronological forecast persists permutation_importance using tail rows
+    ts_dates = pd.date_range("2026-01-01", periods=45, freq="D").strftime("%Y-%m-%d")
+    ts_df = pd.DataFrame(
+        {
+            "order_date": ts_dates,
+            "promo": [float(i % 3) for i in range(45)],
+            "sales": [50.0 + i * 2.0 + float(i % 3) * 5.0 for i in range(45)],
+        }
+    )
+    ts_metrics, _ = train_chronological_forecast(
+        ts_df,
+        TrainingConfig(
+            task_type="regression",
+            target_column="sales",
+            split_strategy="chronological",
+            time_column="order_date",
+            forecast_horizon=5,
+            models=["ridge_regression"],
+        ),
+    )
+    assert ts_metrics["permutation_importance"] is not None
+    assert ts_metrics["permutation_importance"]["metric"] == "rmse"
